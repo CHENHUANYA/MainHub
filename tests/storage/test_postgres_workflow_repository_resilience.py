@@ -25,6 +25,28 @@ def repository_session(monkeypatch):
         yield session
 
 
+def test_maintenance_page_includes_only_own_verified_orders(repository_session):
+    own_id = uuid.uuid4()
+    other_id = uuid.uuid4()
+    repository_session.add_all([
+        WorkOrder(id=own_id, work_order_no="OWN-VERIFIED", alarm_code="SYMPTOM",
+                  status="verified", assigned_to_ref="maintenance01"),
+        WorkOrder(id=other_id, work_order_no="OTHER-VERIFIED", alarm_code="SYMPTOM",
+                  status="verified", assigned_to_ref="maintenance02"),
+    ])
+    repository_session.flush()
+
+    items, total, _ = postgres_workflow.PostgresWorkOrderRepository().load_page(
+        limit=10,
+        role="maintenance",
+        user_id="maintenance01",
+        line_scope=[],
+    )
+
+    assert total == 1
+    assert [item["id"] for item in items] == ["OWN-VERIFIED"]
+
+
 def test_workflow_mapping_helpers_are_stable():
     naive = postgres_workflow.parse_datetime("2026-08-21T10:00:00")
     aware = postgres_workflow.parse_datetime("2026-08-21T10:00:00Z")
@@ -73,9 +95,18 @@ def test_add_missing_audits_deduplicates_and_classifies_actors(repository_sessio
         actor_type="legacy",
         request_id="legacy:existing",
     ))
+    repository_session.add(AuditEvent(
+        entity_type="issue",
+        entity_id=entity_id,
+        action="created",
+        actor_ref="operator01",
+        actor_type="legacy",
+        request_id="create:issue:ISS-1",
+    ))
     repository_session.flush()
     entries = [
         {"_request_id": "legacy:existing", "action": "created"},
+        {"_request_id": "create:issue:ISS-1", "action": "created"},
         {
             "_request_id": "legacy:user",
             "action": "updated",
@@ -99,7 +130,7 @@ def test_add_missing_audits_deduplicates_and_classifies_actors(repository_sessio
     )
 
     audits = repository_session.scalars(select(AuditEvent).order_by(AuditEvent.request_id)).all()
-    assert len(audits) == 3
+    assert len(audits) == 4
     user_audit = next(audit for audit in audits if audit.request_id == "legacy:user")
     assert user_audit.actor_type == "user"
     assert user_audit.actor_user_id == user.id
@@ -239,7 +270,7 @@ def test_maintenance_page_includes_only_own_returned_terminal_records(repository
     actor = {"user_id": "tech01", "role": "maintenance", "line_scope": ["*"]}
     rows, total, _ = repo.load_page(limit=50, role="maintenance", user_id="tech01", line_scope=["*"])
     expected = {order["id"] for order in saved if auth.can_view_work_order(actor, order)}
-    assert expected == {"own-returned", "own-completed", "own-active"}
+    assert expected == {"own-returned", "own-completed", "own-active", "own-pending", "own-ingested"}
     assert {row["id"] for row in rows} == expected and total == len(expected)
 
 

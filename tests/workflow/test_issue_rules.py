@@ -231,9 +231,17 @@ def test_issue_create_route_boundaries_and_json_work_order(json_issue_store, mon
         actor=OPERATOR,
     ))
     assert created["status"] == "ok"
+    assert created["issue"]["line_id"] == "LINE-A"
     assert created["issue"]["work_order_id"] == "WO-1"
     assert created["issue"]["status"] == "open"
     assert created["work_order"]["priority"] == "high"
+
+    other_line = asyncio.run(issues.api_create_issue(
+        issues.CreateIssue(machine_id="CNC-01", description="Cross-line", line_id="LINE-B"),
+        actor=OPERATOR,
+    ))
+    assert other_line["message"] == "Permission denied"
+    assert len(issues._load_issues()) == 1
 
 
 def test_issue_create_route_postgres_path(monkeypatch):
@@ -249,6 +257,19 @@ def test_issue_create_route_postgres_path(monkeypatch):
     ))
     assert result == {"status": "ok", "issue": expected_issue, "work_order": expected_order}
     assert create.call_args.kwargs["created_by"] == "supervisor01"
+
+    wrong_line = asyncio.run(issues.api_create_issue(
+        issues.CreateIssue(machine_id="CNC-02", description="Axis alarm", line_id="LINE-B"),
+        actor=OPERATOR,
+    ))
+    assert wrong_line["message"] == "Permission denied"
+    assert create.call_count == 1
+
+    asyncio.run(issues.api_create_issue(
+        issues.CreateIssue(machine_id="CNC-02", description="Axis alarm"),
+        actor=OPERATOR,
+    ))
+    assert create.call_args.kwargs["line_id"] == "LINE-A"
 
 
 def test_issue_update_route_status_guards_and_success(json_issue_store, monkeypatch):
@@ -302,7 +323,7 @@ def test_issue_reopen_and_verification_guards(json_issue_store, monkeypatch):
         machine_id="CNC-01", description="Alarm", line_id="LINE-A", created_by="operator01"
     )
     stored = issues._load_issues()
-    stored[0].update({"status": "completed", "work_order_id": "WO-1", "completed_at": "2026-01-01", "version": 1})
+    stored[0].update({"status": "completed", "work_order_id": "WO-1", "completed_at": "2026-01-01", "resolution_summary": "Prior repair", "version": 1})
     issues._save_issues(stored)
     monkeypatch.setattr(issues, "can_update_issue", lambda *_args: True)
     monkeypatch.setattr(issues, "_operator_reopen_enabled", lambda: False)
@@ -322,6 +343,7 @@ def test_issue_reopen_and_verification_guards(json_issue_store, monkeypatch):
     ))
     assert reopened["status"] == "ok"
     assert reopened["issue"]["completed_at"] == ""
+    assert reopened["issue"]["resolution_summary"] == ""
 
     stored = issues._load_issues()
     stored[0].update({"status": "completed", "work_order_id": "WO-1", "version": 2})

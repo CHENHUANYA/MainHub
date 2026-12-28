@@ -12,6 +12,7 @@ function loadAdminPage(user) {
   ]);
   const elements = new Map();
   const app = {
+    currentUserId: () => 'admin01',
     $: (id) => {
       if (!elements.has(id)) {
         elements.set(id, { innerHTML: '', textContent: '', value: '' });

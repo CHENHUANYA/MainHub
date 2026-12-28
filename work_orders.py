@@ -988,23 +988,22 @@ async def api_delete_order(order_id: str, actor: dict = Depends(get_actor)):
 # ----------------- KB feedback -----------------
 async def _auto_feedback_to_kb(order: dict) -> dict:
     """Write an admin-approved work-order resolution to the knowledge base."""
+    alarm_code = str(order.get("alarm_code") or "").strip()
+    if alarm_code == "SYMPTOM":
+        alarm_code = ""
     text = (
-        f"[維修工單] Alarm: {order['alarm_code']}\n"
+        f"[維修工單] 警報代碼: {alarm_code or '無警報碼'}\n"
         f"機台: {order.get('machine_id', 'N/A')}\n"
         f"描述: {order.get('description', 'N/A')}\n"
         f"根本原因: {order.get('root_cause', 'N/A')}\n"
         f"實際維修動作: {order.get('repair_action', 'N/A')}\n"
         f"處理結果: {order['resolution']}\n"
-        f"技師: {order.get('assigned_to', 'N/A')}\n"
-        f"完成時間: {order.get('completed_at', 'N/A')}\n"
     )
-    if order.get("notes"):
-        text += f"備註: {order['notes']}\n"
 
     manual = order.get("manual") or default_manual()
     payload = {
         "text": text,
-        "code": order.get("alarm_code", ""),
+        "code": alarm_code,
         "title": f"Work order {order['id']}",
         "page": 0,
         "source": "workorder",

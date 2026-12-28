@@ -77,3 +77,24 @@ def test_unrelated_edits_do_not_revalidate_retired_historical_mapping(company_re
     result = asyncio.run(issues.api_update_issue(issue["issue_id"], issues.UpdateIssue(
         severity="high", version=issue["version"]), actor=actor))
     assert result["status"] == "ok" and result["issue"]["manual"] == "retired_manual"
+
+
+@pytest.mark.parametrize("role,scope,machine,line,expected", [
+    ("operator", ["utilities"], "AIR-01", "", "utilities"),
+    ("operator", ["utilities", "other-line"], "AIR-04", "", "other-line"),
+    ("operator", ["utilities"], "AIR-04", "other-line", None),
+    ("operator", [], "AIR-01", "", None),
+    ("admin", ["*"], "AIR-04", "", "other-line"),
+])
+def test_issue_creation_preserves_machine_line_mapping_and_scope(company_records, role, scope, machine, line, expected):
+    actor = {"user_id": "creator", "role": role, "line_scope": scope}
+    result = asyncio.run(issues.api_create_issue(issues.CreateIssue(
+        machine_id=machine, line_id=line, description="MOCK issue",
+    ), actor=actor))
+    if expected is None:
+        assert result["status"] == "error"
+        assert result["message"] == "Permission denied"
+    else:
+        assert result["status"] == "ok", result
+        assert result["issue"]["line_id"] == expected
+        assert result["issue"]["manual"] == "compressor_demo"

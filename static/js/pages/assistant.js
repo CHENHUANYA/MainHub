@@ -2,7 +2,7 @@
   function filterRefTable() {
     const input = document.getElementById('refSearch');
     const filter = (input?.value || '').toLowerCase();
-    const rows = document.querySelectorAll('#refTable tbody tr');
+    const rows = document.querySelectorAll('#refTable tbody tr:not(#refNoResults)');
     let visible = 0;
     rows.forEach((row) => {
       const text = row.textContent.toLowerCase();
@@ -16,6 +16,7 @@
     if (countEl) {
       countEl.textContent = `顯示 ${visible} / ${rows.length} 筆`;
     }
+    document.getElementById('refNoResults')?.classList.toggle('ref-hidden', visible > 0);
   }
 
   async function loadPhase2Reference() {

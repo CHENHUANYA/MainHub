@@ -41,6 +41,8 @@ function loadSupervisorPage({ orders = [], issues = [], mergedEvents = [] } = {}
     svReviewRecords: { innerHTML: '' },
     svReviewTimeline: { innerHTML: '' },
     svReviewActions: { innerHTML: '', classList: classList() },
+    svAuditReview: { innerHTML: '' },
+    svAuditMoreRow: { hidden: true },
     svReworkForm: { classList: classList(), scrollIntoView() {} },
     svReworkNote: { value: '', focus() {} },
     svReworkError: { textContent: '' },
@@ -92,6 +94,115 @@ test('supervisor review duration handles minutes, hours, and invalid ranges', ()
   assert.equal(context.supervisorReviewDuration('2026-08-14T10:05:00Z', '2026-08-14T08:00:00Z'), '-');
 });
 
+test('supervisor audit can reveal events older than the latest twelve', () => {
+  const issue_history = Array.from({ length: 13 }, (_, index) => ({
+    action: 'create', user_id: 'system', created_at: `2026-10-07T${String(index).padStart(2, '0')}:00:00Z`,
+  }));
+  const { context, elements } = loadSupervisorPage({ issues: [{ issue_id: 'ISS-1', issue_history }] });
+  context.renderSupervisorAudit();
+  assert.equal((elements.svAuditReview.innerHTML.match(/class="audit-event"/g) || []).length, 12);
+  assert.equal(elements.svAuditMoreRow.hidden, false);
+  context.showMoreSupervisorAudit();
+  assert.equal((elements.svAuditReview.innerHTML.match(/class="audit-event"/g) || []).length, 13);
+  assert.equal(elements.svAuditMoreRow.hidden, true);
+});
+
+test('supervisor CSV treats spreadsheet formulas as text', () => {
+  const { context } = loadSupervisorPage();
+  assert.equal(context.supervisorCsvCell('=1+1'), '"\'=1+1"');
+  assert.equal(context.supervisorCsvCell('  @SUM(1)'), '"\'  @SUM(1)"');
+  assert.equal(context.supervisorCsvCell('LINE-A'), '"LINE-A"');
+});
+
+test('supervisor CSV exports only the currently filtered work orders', async () => {
+  const { app, context } = loadSupervisorPage({ issues: [
+    { issue_id: 'ISS-1', line_id: 'LINE-A' },
+    { issue_id: 'ISS-2', line_id: 'LINE-B' },
+  ] });
+  app.setState('supervisorVisibleOrders', [{
+    id: '28579833', issue_id: 'ISS-1', status: 'assigned', priority: 'medium',
+    machine_id: 'TEST-PG-LINE-A-01', created_at: '2026-10-07T00:00:00Z',
+  }]);
+  let csvBlob;
+  context.URL = { createObjectURL(blob) { csvBlob = blob; return 'blob:test'; }, revokeObjectURL() {} };
+  context.document.createElement = () => ({ click() {} });
+  context.exportSupervisorCsv();
+  const csv = await csvBlob.text();
+  assert.equal(csv.split('\n').length, 2);
+  assert.match(csv, /28579833.*medium.*TEST-PG-LINE-A-01.*LINE-A/);
+  assert.doesNotMatch(csv, /ISS-2|LINE-B/);
+});
+
+test('supervisor risk age converts milliseconds to hours before checking overdue', () => {
+  const { context } = loadSupervisorPage();
+  const order = { status: 'assigned', created_at: '2026-10-06T20:43:35+08:00' };
+  const firstCheck = Date.parse('2026-10-07T08:54:00Z');
+  assert.equal(context.supervisorAgeHours(order.created_at, firstCheck), 20.2);
+  assert.equal(context.isSupervisorOrderOverdue(order, firstCheck), false);
+
+  const exactlyOneDay = Date.parse(order.created_at) + 24 * 3_600_000;
+  assert.equal(context.isSupervisorOrderOverdue(order, exactlyOneDay), false);
+  assert.equal(context.isSupervisorOrderOverdue(order, exactlyOneDay + 1), true);
+
+  const laterCheck = Date.parse('2026-10-08T13:00:00Z');
+  assert.equal(context.isSupervisorOrderOverdue(order, laterCheck), true);
+});
+
+test('supervisor displays localized priority and system actor', () => {
+  const { context } = loadSupervisorPage();
+  assert.match(context.supervisorPriorityOptions('medium'), /value="medium" selected>中<\/option>/);
+  assert.equal(context.supervisorActorLabel('system'), '系統');
+});
+
+test('bulk update uses an in-page confirmation and only writes after confirmation', async () => {
+  const { app, context, elements, state, trigger } = loadSupervisorPage();
+  const requests = [];
+  const confirmModal = { classList: classList() };
+  const cancel = { disabled: false, focused: false, focus() { this.focused = true; } };
+  const submit = { disabled: false, textContent: '確認更新' };
+  Object.assign(elements, {
+    svBulkAssignee: { value: '' },
+    svBulkPriority: { value: 'high' },
+    svBulkStatus: { value: '' },
+    svBulkConfirmModal: confirmModal,
+    svBulkConfirmText: { textContent: '' },
+    svBulkConfirmCancel: cancel,
+    svBulkConfirmSubmit: submit,
+    svResult: {},
+    svResponsibilityResult: {},
+  });
+  state.set('supervisorVisibleOrders', [{ id: '28579833', status: 'assigned' }]);
+  app.setResultMessage = (element, className, message) => {
+    element.className = className;
+    element.textContent = message;
+  };
+  app.apiJson = async (url, options) => {
+    requests.push({ url, options });
+    return { status: 'ok' };
+  };
+  vm.runInNewContext('loadSupervisorConsole = async () => {}', context);
+
+  context.bulkUpdateSupervisorOrders();
+  assert.equal(confirmModal.classList.contains('show'), true);
+  assert.equal(cancel.focused, true);
+  assert.match(elements.svBulkConfirmText.textContent, /1 張工單/);
+  assert.match(elements.svBulkConfirmText.textContent, /優先級：高/);
+  assert.equal(requests.length, 0);
+
+  context.closeSupervisorBulkConfirm();
+  assert.equal(confirmModal.classList.contains('show'), false);
+  assert.equal(trigger.focused, true);
+  assert.equal(requests.length, 0);
+
+  context.bulkUpdateSupervisorOrders();
+  await context.confirmSupervisorBulkUpdate();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/work-orders/28579833');
+  assert.equal(JSON.parse(requests[0].options.body).priority, 'high');
+  assert.equal(confirmModal.classList.contains('show'), false);
+  assert.match(elements.svResponsibilityResult.textContent, /1 張已更新/);
+});
+
 test('supervisor review chooses the in-progress event and escapes field values', () => {
   const { app, context } = loadSupervisorPage();
   const order = {
@@ -129,6 +240,29 @@ test('supervisor review timeline renders newest events first and escapes audit c
   assert.doesNotMatch(html, /<script>/);
 });
 
+test('supervisor review timeline translates stored action, field, and status codes', () => {
+  const mergedEvents = [{
+    action: 'work_order_synced', audit_source: 'issue', user_id: 'maintenance01',
+    created_at: '2026-10-04T16:26:09Z', from_status: 'in_progress', to_status: 'completed',
+    changes: [
+      { field: 'completed_at', from: '', to: '2026-10-04T16:26:09Z' },
+      { field: 'kb_review_status', from: 'not_ready', to: 'pending_review' },
+      { field: 'llm_expected_fix', from: '舊建議', to: '' },
+    ],
+  }];
+  const { app, context, elements } = loadSupervisorPage({ mergedEvents });
+
+  context.renderSupervisorReviewTimeline(app, {}, {});
+
+  const html = elements.svReviewTimeline.innerHTML;
+  assert.match(html, /問題 · 同步工單狀態/);
+  assert.match(html, /處理中 → 待驗證/);
+  assert.match(html, /完成時間<\/b>：- → 2026\/10\/04 16:26:09/);
+  assert.match(html, /知識審核狀態<\/b>：尚未就緒 → 待審核/);
+  assert.match(html, /LLM 建議修正<\/b>：舊建議 → -/);
+  assert.doesNotMatch(html, /work_order_synced|completed_at|pending_review|llm_expected_fix/);
+});
+
 test('supervisor review modal opens with escaped data and restores focus when closed', () => {
   const orders = [{
     id: 'WO-1',
@@ -161,6 +295,27 @@ test('supervisor review modal opens with escaped data and restores focus when cl
   assert.equal(page.modal.classList.contains('show'), false);
   assert.equal(page.state.get('supervisorCurrentReviewOrderId'), null);
   assert.equal(page.trigger.focused, true);
+});
+
+test('assigned order has a readable history without stale completion or review actions', () => {
+  const order = {
+    id: '28579833', issue_id: 'ISS-1', status: 'assigned', priority: 'medium',
+    created_at: '2026-10-06T12:43:35Z', updated_at: '2026-10-09T12:00:00Z',
+    completed_at: '2026-10-06T12:47:21Z', completed_by: 'old-maintainer',
+    work_order_history: [{ to_status: 'in_progress', created_at: '2026-10-06T12:45:07Z' }],
+  };
+  const { app, context, elements, window } = loadSupervisorPage({ orders: [order], issues: [
+    { issue_id: 'ISS-1', line_id: 'LINE-A' },
+  ] });
+  assert.match(context.renderSupervisorResponsibilityOrder(app, order, { line_id: 'LINE-A' }),
+    /查看完整紀錄/);
+  window.openSupervisorReviewModal(order.id);
+  assert.match(elements.svReviewSummary.innerHTML, /已指派/);
+  assert.match(elements.svReviewSummary.innerHTML, /<span>完成<\/span><b>-<\/b>/);
+  assert.doesNotMatch(elements.svReviewSummary.innerHTML, /2026\/10\/06 20:47/);
+  assert.doesNotMatch(elements.svReviewRecords.innerHTML, /old-maintainer/);
+  assert.doesNotMatch(elements.svReviewActions.innerHTML, /驗證通過|退回重工/);
+  assert.equal(elements.svReviewActions.classList.contains('u-hidden'), true);
 });
 
 test('supervisor timeline groups duplicate stored copies without changing the source history', () => {

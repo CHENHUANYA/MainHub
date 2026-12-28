@@ -183,6 +183,7 @@ header{
 .wo-btn.alt{background:var(--surface);color:var(--text2);border:1px solid var(--border2);box-shadow:var(--shadow)}
 .wo-btn.alt:hover{border-color:var(--acc);color:var(--acc);box-shadow:0 0 0 3px var(--acc-glow)}
 .wo-btn.danger{background:linear-gradient(135deg,var(--red),#b91c1c);color:#fff;box-shadow:0 2px 8px rgba(220,38,38,0.2)}
+.wo-btn:disabled,.wo-btn:disabled:hover{opacity:.5;cursor:not-allowed;transform:none;box-shadow:none;border-color:var(--border2);color:var(--text2)}
 .wo-badge{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;font-size:11px;font-weight:700;border:1px solid var(--border2);background:var(--surface)}
 .prio-low{color:var(--grn);background:var(--grn-bg);border-color:rgba(22,163,74,0.15)}
 .prio-medium{color:var(--acc);background:var(--acc-soft);border-color:rgba(99,102,241,0.15)}
@@ -218,7 +219,9 @@ header{
 .operator-issue-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:14px;box-shadow:var(--shadow);transition:transform .2s var(--ease), box-shadow .2s var(--ease)}
 .operator-issue-group:hover{transform:translateY(-2px);box-shadow:var(--shadow2)}
 @media(max-width:900px){.operator-issue-groups{grid-template-columns:1fr}}
-.operator-modal-card{max-width:720px;max-height:88vh;overflow:auto}
+.operator-modal-card{max-width:720px;max-height:88vh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0}
+.operator-modal-card .wo-modal-head{position:sticky;top:0;z-index:2;background:var(--surface);padding:16px 18px 12px;border-bottom:1px solid var(--border);margin-bottom:0}
+.operator-modal-card #operatorIssueDetail{padding:0 18px 18px}
 .operator-modal-sub{font-size:11px;color:var(--dim);margin-top:4px}
 .operator-detail-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:14px}
 @media(max-width:560px){.operator-detail-grid{grid-template-columns:1fr}}

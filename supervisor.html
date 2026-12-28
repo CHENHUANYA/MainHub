@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Alarm RAG 主管工作台</title>
   <link rel="stylesheet" href="/static/css/tokens.css?v=1">
-  <link rel="stylesheet" href="/static/css/supervisor.css">
+  <link rel="stylesheet" href="/static/css/supervisor.css?v=acceptance-20261012">
   <link rel="stylesheet" href="/static/css/utilities.css?v=company-header-1">
   <link rel="stylesheet" href="/static/css/answer-trace.css?v=trace-layout-2">
   <link rel="stylesheet" href="/static/css/password-settings.css?v=1">
@@ -139,6 +139,7 @@
           </select>
           <button class="wo-btn alt" type="button" data-on-click="bulkUpdateSupervisorOrders">批次更新目前清單</button>
         </div>
+        <div class="upload-result" id="svResponsibilityResult" role="status" aria-live="polite"></div>
         <div id="svResponsibilityList" class="role-list">
           <div class="wo-empty">載入中...</div>
         </div>
@@ -158,6 +159,7 @@
       <div class="sv-card accent-purple">
         <div class="section-label">📋 稽核檢視</div>
         <div id="svAuditReview" class="audit-list"><div class="wo-empty">載入中...</div></div>
+        <div id="svAuditMoreRow" hidden><button id="svAuditMore" class="wo-btn alt u-btn-compact" type="button">顯示更早紀錄</button></div>
       </div>
     </section>
 
@@ -192,12 +194,23 @@
   </div>
 </div>
 
-<script src="/static/js/core/api.js"></script>
+<div class="wo-modal" id="svBulkConfirmModal" role="dialog" aria-modal="true" aria-labelledby="svBulkConfirmTitle" aria-describedby="svBulkConfirmText">
+  <div class="wo-modal-card sv-bulk-confirm-card">
+    <div class="wo-modal-title" id="svBulkConfirmTitle">確認批次更新</div>
+    <p class="sv-bulk-confirm-text" id="svBulkConfirmText"></p>
+    <div class="wo-actions sv-bulk-confirm-actions">
+      <button class="wo-btn alt" id="svBulkConfirmCancel" type="button" data-on-click="closeSupervisorBulkConfirm">取消</button>
+      <button class="wo-btn" id="svBulkConfirmSubmit" type="button" data-on-click="confirmSupervisorBulkUpdate">確認更新</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/js/core/api.js?v=acceptance-20261012"></script>
 <script src="/static/js/core/storage.js"></script>
-<script src="/static/alarm_app.js?v=password-1"></script>
-<script src="/static/js/modules/audit.js?v=audit-readable-2"></script>
+<script src="/static/alarm_app.js?v=acceptance-20261012"></script>
+<script src="/static/js/modules/audit.js?v=acceptance-20261012"></script>
 <script src="/static/js/modules/answer_trace.js?v=trace-layout-2"></script>
-<script src="/static/js/pages/supervisor.js?v=audit-zh-1"></script>
+<script src="/static/js/pages/supervisor.js?v=acceptance-20261012"></script>
 <script src="/static/js/modules/password-settings.js?v=1"></script>
 </body>
 </html>

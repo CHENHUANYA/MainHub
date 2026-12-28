@@ -7,6 +7,7 @@ import pytest
 
 from services import (
     work_order_issue_sync,
+    work_order_lifecycle,
     work_order_operations,
     work_order_queries,
     work_order_reporting,
@@ -79,8 +80,14 @@ def test_issue_sync_reopens_order_and_appends_operator_note():
         "status": "verified",
         "assigned_to": "maintenance01",
         "verified_by": "operator01",
+        "completed_by": "maintenance01",
         "completed_at": "2026-08-21T11:00:00",
         "notes": "Existing note",
+        "root_cause": "Sensor contact",
+        "repair_action": "Checked contact",
+        "resolution": "Signal restored",
+        "kb_candidate": True,
+        "kb_review_status": "pending_review",
     }
 
     result, history_calls = apply_issue_update(
@@ -93,9 +100,18 @@ def test_issue_sync_reopens_order_and_appends_operator_note():
     assert result is order
     assert order["status"] == "assigned"
     assert order["verified_by"] == ""
+    assert order["completed_by"] == ""
     assert order["completed_at"] == ""
+    assert order["root_cause"] == ""
+    assert order["repair_action"] == ""
+    assert order["resolution"] == ""
     assert order["notes"] == "Existing note\n[Operator follow-up] Inspect the spindle again"
-    assert history_calls[0][3] == ["completed_at", "notes", "status", "verified_by"]
+    assert order["kb_candidate"] is False
+    assert order["kb_review_status"] == "not_ready"
+    order["status"] = "completed"
+    assert work_order_lifecycle.closure_error(order, lambda _user_id: True)
+    order["status"] = "assigned"
+    assert history_calls[0][3] == ["completed_at", "completed_by", "kb_candidate", "kb_review_status", "notes", "repair_action", "resolution", "root_cause", "status", "verified_by"]
 
 
 def test_issue_sync_advances_json_revision():

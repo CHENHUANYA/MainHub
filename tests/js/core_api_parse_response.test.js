@@ -55,6 +55,14 @@ test('browser authentication stores only public user state', () => {
   assert.equal(api.readAuthUser(), null);
 });
 
+test('unauthenticated protected page redirects to login without a second redirect', () => {
+  const { api, window } = loadCoreApi();
+  assert.equal(window.location.href, '/login?next=%2Foperator');
+
+  api.enforcePageAccess();
+  assert.equal(window.location.href, '/login?next=%2Foperator');
+});
+
 test('API error payloads reject and expired authentication redirects to login', async () => {
   const { api, window, storage } = loadCoreApi();
 

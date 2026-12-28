@@ -19,6 +19,7 @@ class SettingsRouteTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(settings_routes, "DB_DIR", str(self.tmp_root)),
             patch.object(settings_routes, "SETTINGS_FILE", str(self.tmp_root / "system_settings.json")),
+            patch.object(settings_routes, "postgres_store_enabled", return_value=False),
             patch.dict(os.environ, {"SESSION_TTL_HOURS": ""}, clear=False),
         ]
         for item in self.patches:
@@ -56,6 +57,39 @@ class SettingsRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(72, result["settings"]["session_hours"])
         self.assertTrue(result["settings"]["revision"])
         self.assertTrue((self.tmp_root / "system_settings.json").exists())
+
+    async def test_history_records_only_changed_fields_and_noop_does_not_create_event(self):
+        first = await settings_routes.update_system_settings(
+            settings_routes.UpdateSystemSettings(default_manual="840d", session_hours=12),
+            actor=ADMIN,
+        )
+        history = await settings_routes.get_system_settings_history(actor=ADMIN)
+        self.assertEqual("ok", history["status"])
+        self.assertEqual(1, len(history["entries"]))
+        self.assertEqual(
+            [{"field": "default_manual", "from": "808d", "to": "840d"}],
+            history["entries"][0]["changes"],
+        )
+        self.assertNotIn("change_history", first["settings"])
+
+        same = await settings_routes.update_system_settings(
+            settings_routes.UpdateSystemSettings(
+                default_manual="840d", session_hours=12,
+                expected_revision=first["settings"]["revision"],
+            ),
+            actor=ADMIN,
+        )
+        self.assertFalse(same["changed"])
+        self.assertEqual(first["settings"]["revision"], same["settings"]["revision"])
+        self.assertEqual(1, len((await settings_routes.get_system_settings_history(actor=ADMIN))["entries"]))
+
+    async def test_settings_history_requires_admin(self):
+        denied = await settings_routes.get_system_settings_history(actor=UNAUTHENTICATED)
+        self.assertEqual("Not authenticated", denied["message"])
+        denied = await settings_routes.get_system_settings_history(
+            actor={"user_id": "operator01", "role": "operator"}
+        )
+        self.assertEqual("Permission denied", denied["message"])
 
     async def test_update_settings_rejects_stale_revision(self):
         first = await settings_routes.update_system_settings(

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>設備維護智慧助理</title>
   <link rel="stylesheet" href="/static/css/tokens.css?v=1">
-  <link rel="stylesheet" href="/static/css/assistant.css?v=quality-2">
+  <link rel="stylesheet" href="/static/css/assistant.css?v=acceptance-20261012">
   <link rel="stylesheet" href="/static/css/utilities.css?v=company-header-1">
   <link rel="stylesheet" href="/static/css/password-settings.css?v=1">
   <link rel="stylesheet" href="/static/css/accessibility.css?v=1">
@@ -81,7 +81,7 @@
     </div>
 
     <div class="error-box" id="errorBox">
-      <div class="error-title">⚠️ 查詢發生錯誤</div>
+      <div class="error-title" id="errorTitle">⚠️ 查詢發生錯誤</div>
       <div class="error-msg" id="errorMsg"></div>
     </div>
 
@@ -178,6 +178,7 @@
             <tr><td><span class="ref-sev sev-info"></span></td><td class="ref-code">Power OFF → ON</td><td>需要完全斷電重啟</td><td>—</td><td>關閉電源 → 重新上電</td></tr>
             <tr><td><span class="ref-sev sev-high"></span></td><td class="ref-code">PLC Stop</td><td>PLC 停止執行</td><td>所有 PLC 控制的 I/O 失效</td><td>修正 PLC 程式 → 重啟</td></tr>
             <tr><td><span class="ref-sev sev-mid"></span></td><td class="ref-code">Drive: FAULT (F)</td><td>驅動器故障（SINAMICS）</td><td>驅動器停機，軸無法運作</td><td>排除後按 Drive RESET</td></tr>
+            <tr id="refNoResults" class="ref-hidden"><td colspan="5" class="ref-empty" role="status">找不到符合條件的系統反應，請更換關鍵字或清空搜尋。</td></tr>
           </tbody>
         </table>
       </div>
@@ -224,13 +225,13 @@
 </div>
 </main>
 
-<script src="/static/js/core/api.js"></script>
+<script src="/static/js/core/api.js?v=acceptance-20261012"></script>
 <script src="/static/js/core/storage.js"></script>
-<script src="/static/alarm_app.js?v=password-1"></script>
+<script src="/static/alarm_app.js?v=acceptance-20261012"></script>
 <script src="/static/js/modules/alarm.js"></script>
-<script src="/static/js/modules/chat.js"></script>
-<script src="/static/js/modules/lookup.js"></script>
-<script src="/static/js/pages/assistant.js"></script>
+<script src="/static/js/modules/chat.js?v=acceptance-20261012"></script>
+<script src="/static/js/modules/lookup.js?v=acceptance-20261012"></script>
+<script src="/static/js/pages/assistant.js?v=acceptance-20261012"></script>
 <script src="/static/js/modules/password-settings.js?v=1"></script>
 </body>
 </html>

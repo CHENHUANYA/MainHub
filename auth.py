@@ -865,7 +865,7 @@ async def change_personal_password(req: PersonalPasswordChangeRequest, request: 
     if retry_after:
         return login_rate_limit_error(retry_after)
     user = dict(load_users().get(key) or {})
-    if not user.get("active", True) or not user or user.get("must_change_password"):
+    if not user or not user.get("active", True) or user.get("must_change_password"):
         return authentication_error("Not authenticated")
     if not verify_password(req.current_password, str(user.get("password_hash") or "")):
         retry_after = record_login_failure(throttle_key, client_identity=client_identity)
@@ -1182,14 +1182,18 @@ def can_revise_work_order_knowledge(actor: dict, order: dict) -> bool:
 
 
 def can_view_work_order(actor: dict, order: dict, linked_issue: Optional[dict] = None) -> bool:
+    if order.get("deleted_at"):
+        return False
     role = actor_role(actor)
     if role in FULL_ACCESS_ROLES:
         return True
     if role == "operator":
         return linked_issue is not None and can_view_issue(actor, linked_issue)
     if role == "maintenance":
-        if order.get("status") in ("completed", "verified", "cancelled"):
-            return can_revise_work_order_knowledge(actor, order)
+        if order.get("status") in ("completed", "verified"):
+            return bool(actor_id(actor)) and order.get("assigned_to") == actor_id(actor)
+        if order.get("status") == "cancelled":
+            return False
         assigned_to = str(order.get("assigned_to") or "")
         return not assigned_to or assigned_to == actor_id(actor)
     return False
@@ -1229,6 +1233,8 @@ def can_update_work_order(actor: dict, order: dict, next_status: Optional[str]) 
     if role == "maintenance":
         if can_revise_work_order_knowledge(actor, order):
             return next_status is None
+        if order.get("status") in {"verified", "cancelled"}:
+            return False
         return can_view_work_order(actor, order) and next_status != "verified"
     if role == "operator":
         return next_status in (None, "verified") and can_verify(actor)

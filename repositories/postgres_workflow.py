@@ -483,7 +483,6 @@ class PostgresWorkOrderRepository:
                     ),
                     and_(
                         WorkOrder.status.in_(("completed", "verified")),
-                        WorkOrder.kb_review_status == "needs_revision",
                         WorkOrder.assigned_to_ref == user_id,
                         bool(user_id),
                     ),

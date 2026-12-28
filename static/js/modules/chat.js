@@ -8,6 +8,9 @@ function selectChatManual(btn) {
     return;
   }
 
+  if (app.getState('chatCollection') !== btn.dataset.col) {
+    clearChat();
+  }
   document.querySelectorAll('.chat-manual-btn').forEach((node) => node.classList.remove('active'));
   btn.classList.add('active');
   app.setState('chatCollection', btn.dataset.col);
@@ -46,6 +49,8 @@ function clearChat() {
   }
 
   app.setState('chatHistory', []);
+  app.setState('chatGeneration', (app.getState('chatGeneration') || 0) + 1);
+  app.setState('lastAnswerId', '');
   if (app.$('chatMessages')) {
     app.$('chatMessages').innerHTML = app.EMPTY_CHAT_HTML;
   }
@@ -76,9 +81,12 @@ function renderMarkdown(text) {
   return html;
 }
 
-function canSaveAssistantMessage(content) {
+function canSaveAssistantMessage(content, rag, role) {
   const text = String(content || '').trim();
-  return Boolean(text)
+  return role === 'admin'
+    && (rag?.citation_count || 0) > 0
+    && rag?.answer_state !== 'unavailable'
+    && Boolean(text)
     && !text.startsWith('Error:')
     && !text.includes('無法連線至 LLM')
     && !text.includes('對話查詢失敗');
@@ -124,7 +132,7 @@ function appendMessage(role, content, rag = null) {
       bubble.innerHTML += `<div class="msg-source">${srcParts.join(' ')}</div>`;
     }
 
-    if (canSaveAssistantMessage(content)) {
+    if (canSaveAssistantMessage(content, rag, app.currentUserRole?.())) {
       const msgIdx = container.querySelectorAll('.msg.assistant').length;
       bubble.innerHTML += `<div class="msg-actions">
         <button class="msg-act-btn" data-on-click="saveMsgToKB" data-action-args="[${msgIdx}]" data-action-target title="儲存此回覆為維修記錄">💾 儲存到知識庫</button>
@@ -175,10 +183,11 @@ async function sendChat() {
   const input = app.$('chatInput');
   const sendBtn = app.$('chatSendBtn');
   const text = input.value.trim();
-  if (!text) {
+  if (!text || sendBtn.disabled) {
     return;
   }
 
+  const generation = app.getState('chatGeneration') || 0;
   sendBtn.disabled = true;
   input.value = '';
   [...input.classList]
@@ -202,12 +211,14 @@ async function sendChat() {
         max_tokens: 1024,
       }),
     });
+    if (generation !== (app.getState('chatGeneration') || 0)) return;
     const content = data?.choices?.[0]?.message?.content || '抱歉，系統目前沒有回傳內容。';
     app.setState('lastAnswerId', data?.rag?.answer_id || data?.id || '');
     removeTyping();
     appendMessage('assistant', content, data?.rag);
     app.setState('chatHistory', [...requestHistory, { role: 'assistant', content }].slice(-12));
   } catch (error) {
+    if (generation !== (app.getState('chatGeneration') || 0)) return;
     removeTyping();
     appendMessage('assistant', `⚠️ ${app.formatError(error, '對話查詢失敗')}\n請確認 alarm_rag 服務是否正常運行。`);
   } finally {

@@ -105,7 +105,7 @@ class AuthAdminStaticTests(unittest.TestCase):
 
 
 class AuthPermissionRuntimeTests(unittest.TestCase):
-    def test_maintenance_cannot_view_closed_work_orders(self):
+    def test_maintenance_can_view_only_own_completed_work_orders(self):
         actor = {
             "user_id": "maintenance01",
             "role": "maintenance",
@@ -113,8 +113,11 @@ class AuthPermissionRuntimeTests(unittest.TestCase):
             "team": "maintenance",
         }
 
-        self.assertFalse(can_view_work_order(actor, {"status": "completed", "assigned_to": "maintenance01"}))
-        self.assertFalse(can_view_work_order(actor, {"status": "verified", "assigned_to": "maintenance01"}))
+        self.assertTrue(can_view_work_order(actor, {"status": "completed", "assigned_to": "maintenance01"}))
+        self.assertTrue(can_view_work_order(actor, {"status": "verified", "assigned_to": "maintenance01"}))
+        self.assertFalse(can_view_work_order(actor, {"status": "completed", "assigned_to": "other"}))
+        self.assertFalse(can_view_work_order(actor, {"status": "verified", "assigned_to": ""}))
+        self.assertFalse(can_view_work_order(actor, {"status": "cancelled", "assigned_to": "maintenance01"}))
         self.assertTrue(can_view_work_order(actor, {"status": "in_progress", "assigned_to": "maintenance01"}))
 
 

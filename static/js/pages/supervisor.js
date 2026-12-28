@@ -7,10 +7,15 @@ const SUPERVISOR_RISK_STATUSES = new Set(['pending', 'assigned', 'in_progress'])
 const SUPERVISOR_PRIORITIES = ['critical', 'high', 'medium', 'low'];
 const SUPERVISOR_EDITABLE_STATUSES = ['pending', 'assigned', 'in_progress', 'cancelled'];
 const SUPERVISOR_PRIORITY_SCORE = { critical: 0, high: 1, medium: 2, low: 3 };
+const SUPERVISOR_PRIORITY_LABELS = { critical: '緊急', high: '高', medium: '中', low: '低' };
 const SUPERVISOR_SECTIONS = new Set(['overview', 'verification', 'responsibility', 'lines', 'audit']);
 
 function supervisorLabel(value, labels) {
   return labels ? (labels[value] || value || '-') : window.AlarmAudit.statusLabel(value);
+}
+
+function supervisorActorLabel(value) {
+  return value === 'system' ? '系統' : (value || '-');
 }
 
 function activeSupervisorSectionFromHash() {
@@ -42,7 +47,9 @@ function selectSupervisorSection(section, updateHash = true) {
 }
 
 function supervisorCsvCell(value) {
-  const text = String(value ?? '').replace(/"/g, '""');
+  const raw = String(value ?? '');
+  const safe = /^\s*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  const text = safe.replace(/"/g, '""');
   return `"${text}"`;
 }
 
@@ -88,16 +95,19 @@ function supervisorTime(value) {
   return date.toLocaleString('zh-TW', { hour12: false });
 }
 
-function supervisorAgeHours(value) {
+function supervisorAgeHours(value, nowMs = Date.now()) {
   const date = new Date(value || '');
   if (Number.isNaN(date.getTime())) {
     return 0;
   }
-  return Math.max(0, Math.round((Date.now() - date.getTime()) / 36_000) / 10);
+  return Math.max(0, Math.round((nowMs - date.getTime()) / 360_000) / 10);
 }
 
-function isSupervisorOrderOverdue(order) {
-  return SUPERVISOR_RISK_STATUSES.has(order.status) && supervisorAgeHours(order.created_at) > 24;
+function isSupervisorOrderOverdue(order, nowMs = Date.now()) {
+  const createdAtMs = Date.parse(order.created_at || '');
+  return SUPERVISOR_RISK_STATUSES.has(order.status)
+    && !Number.isNaN(createdAtMs)
+    && nowMs - createdAtMs > 24 * 3_600_000;
 }
 
 function isSupervisorRiskOrder(order) {
@@ -109,22 +119,34 @@ function isSupervisorRiskOrder(order) {
   );
 }
 
-function setSupervisorResult(message, isError = false) {
+function setSupervisorResult(message, isError = false, resultId = 'svResult') {
   const app = supervisorApp();
-  const result = app?.$('svResult');
+  const result = app?.$(resultId);
   if (!app || !result) {
     return;
+  }
+  for (const id of ['svResult', 'svResponsibilityResult']) {
+    if (id !== resultId) {
+      const other = app.$(id);
+      if (other) {
+        app.setResultMessage(other, 'upload-result', '');
+      }
+    }
   }
   app.setResultMessage(result, `upload-result show${isError ? ' error' : ''}`, message);
 }
 
 function clearSupervisorResult() {
   const app = supervisorApp();
-  const result = app?.$('svResult');
-  if (!app || !result) {
+  if (!app) {
     return;
   }
-  app.setResultMessage(result, 'upload-result', '');
+  for (const id of ['svResult', 'svResponsibilityResult']) {
+    const result = app.$(id);
+    if (result) {
+      app.setResultMessage(result, 'upload-result', '');
+    }
+  }
 }
 
 function activeSupervisorData() {
@@ -170,7 +192,7 @@ function supervisorPriorityOptions(selectedPriority) {
     return '';
   }
   return SUPERVISOR_PRIORITIES
-    .map((priority) => supervisorOption(app, priority, priority, selectedPriority))
+    .map((priority) => supervisorOption(app, priority, supervisorLabel(priority, SUPERVISOR_PRIORITY_LABELS), selectedPriority))
     .join('');
 }
 
@@ -242,7 +264,8 @@ function supervisorReviewDuration(startValue, endValue) {
 
 function supervisorReviewStartTime(order) {
   const events = Array.isArray(order.work_order_history) ? order.work_order_history : [];
-  const started = events.find((event) => event.to_status === 'in_progress');
+  const started = events.filter((event) => event.to_status === 'in_progress')
+    .sort((left, right) => new Date(right.created_at || 0) - new Date(left.created_at || 0))[0];
   return started?.created_at || order.created_at || '';
 }
 
@@ -298,16 +321,16 @@ function renderSupervisorReviewTimeline(app, order, issue) {
   const mergedCount = events.length - groups.length;
   box.innerHTML = `<div class="sv-review-section-title">處理時間線 <span>${groups.length} 項事件${mergedCount ? ` · 已合併 ${mergedCount} 筆相同紀錄` : ''}</span></div>
     ${groups.map(({ event, count }) => {
-      const source = event.audit_source === 'issue' ? '問題' : '工單';
-      const action = window.AlarmAudit.actionLabel(event.action, event.audit_source) || '更新';
+      const source = window.AlarmAudit.sourceLabel(event.audit_source || 'work order');
+      const action = window.AlarmAudit.actionLabel(event.action, event.audit_source);
       const statusText = event.from_status || event.to_status
-        ? `${supervisorLabel(event.from_status)} → ${supervisorLabel(event.to_status)}`
+        ? `${window.AlarmAudit.statusLabel(event.from_status)} → ${window.AlarmAudit.statusLabel(event.to_status)}`
         : '';
       return `<div class="audit-event">
         <div class="audit-dot"></div>
         <div class="audit-body">
           <div class="audit-title">${app.esc(source)} · ${app.esc(action)}${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
-          <div class="audit-meta">${app.esc(event.user_id || 'system')} · ${app.esc(supervisorTime(event.created_at))}</div>
+          <div class="audit-meta">${app.esc(event.user_id === 'system' ? '系統' : (event.user_id || '系統'))} · ${app.esc(supervisorTime(event.created_at))}</div>
           ${count > 1 ? `<div class="audit-meta">相同紀錄 × ${count}</div>` : ''}
           ${renderSupervisorReviewChanges(app, event)}
         </div>
@@ -328,16 +351,18 @@ function openSupervisorReviewModal(orderId) {
   app.$('svReviewModalTitle').textContent = `完整維修紀錄 · 工單 #${order.id}`;
   app.$('svReviewModalSubtitle').textContent = `問題 ${order.issue_id || 'N/A'} · ${String(order.manual || window.AlarmApp.getState('defaultManual')).toUpperCase()}`;
 
-  const startedAt = supervisorReviewStartTime(order);
-  const completedAt = order.completed_at || order.updated_at || '';
+  const startedAt = ['pending', 'assigned', 'cancelled'].includes(order.status)
+    ? '' : supervisorReviewStartTime(order);
+  const completedAt = ['completed', 'verified'].includes(order.status)
+    ? (order.completed_at || '') : '';
   app.$('svReviewSummary').innerHTML = `
     <div class="sv-review-summary-main">
-      <div class="sv-review-alarm">Alarm ${app.esc(order.alarm_code || 'SYMPTOM')}</div>
+      <div class="sv-review-alarm">${order.alarm_code && order.alarm_code !== 'SYMPTOM' ? `Alarm ${app.esc(order.alarm_code)}` : '無警報碼'}</div>
       <div class="wo-meta">
         <span class="wo-badge">${app.esc(supervisorLabel(order.status))}</span>
         <span class="wo-badge">${app.esc(order.machine_id || '未指定機台')}</span>
         <span class="wo-badge">${app.esc(issue?.line_id || '未指定產線')}</span>
-        <span class="wo-badge">${app.esc(order.priority || 'medium')}</span>
+        <span class="wo-badge">${app.esc(supervisorLabel(order.priority || 'medium', SUPERVISOR_PRIORITY_LABELS))}</span>
       </div>
     </div>
     <div class="sv-review-time-grid">
@@ -348,22 +373,27 @@ function openSupervisorReviewModal(orderId) {
     </div>`;
 
   const symptom = order.description || issue?.original_description || issue?.description || '';
+  const completedActor = ['completed', 'verified'].includes(order.status)
+    ? (order.completed_by || order.updated_by) : '';
   app.$('svReviewRecords').innerHTML = [
     supervisorReviewField(app, '問題／症狀', symptom, true),
     supervisorReviewField(app, '根本原因', order.root_cause),
     supervisorReviewField(app, '實際維修動作', order.repair_action),
     supervisorReviewField(app, '處理結果／解決方案', order.resolution, true),
-    supervisorReviewField(app, '維修備註', order.notes, true),
-    supervisorReviewField(app, '人員紀錄', `負責：${order.assigned_to || '-'}\n接受：${order.accepted_by || '-'}\n完成：${order.completed_by || order.updated_by || '-'}`),
+    supervisorReviewField(app, '維修備註', window.AlarmAudit?.displayNote(order.notes) || order.notes, true),
+    supervisorReviewField(app, '人員紀錄', `負責：${supervisorActorLabel(order.assigned_to)}\n接受：${supervisorActorLabel(order.accepted_by)}\n完成：${supervisorActorLabel(completedActor)}`),
     supervisorReviewField(app, '故障分類', order.failure_category || '未分類'),
   ].join('');
 
   renderSupervisorReviewTimeline(app, order, issue);
   const answerId = order.rag_answer_id || issue?.rag_answer_id || '';
+  const canReview = order.status === 'completed';
   app.$('svReviewActions').innerHTML = `
     ${answerId ? `<button class="wo-btn alt" type="button" data-on-click="AnswerTrace.open" data-action-args="[${supervisorJsArg(answerId)}]">查看原回答</button>` : ''}
-    ${order.issue_id ? `<button class="wo-btn danger" type="button" data-on-click="requestSupervisorRework" data-action-args="[${supervisorJsArg(order.issue_id)}]">退回重工</button>` : ''}
-    <button class="wo-btn" type="button" data-on-click="verifySupervisorOrder" data-action-args="[${supervisorJsArg(order.id)}]">驗證通過</button>`;
+    ${canReview && order.issue_id ? `<button class="wo-btn danger" type="button" data-on-click="requestSupervisorRework" data-action-args="[${supervisorJsArg(order.issue_id)}]">退回重工</button>` : ''}
+    ${canReview ? `<button class="wo-btn" type="button" data-on-click="verifySupervisorOrder" data-action-args="[${supervisorJsArg(order.id)}]">驗證通過</button>` : ''}`;
+  if (app.$('svReviewActions').innerHTML.trim()) app.$('svReviewActions').classList.remove('u-hidden');
+  else app.$('svReviewActions').classList.add('u-hidden');
 
   app.setState('supervisorReviewReturnFocus', document.activeElement);
   modal.classList.add('show');
@@ -391,13 +421,13 @@ function renderSupervisorVerificationOrder(app, order, issue) {
     : '';
   return `<div class="role-row">
     <div>
-      <div class="wo-code">#${app.esc(order.id)} | ${app.esc(order.alarm_code || 'SYMPTOM')}</div>
+      <div class="wo-code">#${app.esc(order.id)} | ${app.esc(order.alarm_code && order.alarm_code !== 'SYMPTOM' ? order.alarm_code : '無警報碼')}</div>
       <div class="wo-desc">${app.esc(order.resolution || order.description || '')}</div>
       <div class="wo-meta">
         <span class="wo-badge">問題 ${app.esc(order.issue_id || '-')}</span>
         <span class="wo-badge">產線 ${app.esc(issue?.line_id || '-')}</span>
         <span class="wo-badge">機台 ${app.esc(order.machine_id || '-')}</span>
-        <span class="wo-badge">完成者 ${app.esc(order.completed_by || order.updated_by || '-')}</span>
+        <span class="wo-badge">完成者 ${app.esc(supervisorActorLabel(order.completed_by || order.updated_by))}</span>
       </div>
     </div>
     <div class="role-row-actions">
@@ -490,12 +520,15 @@ function renderSupervisorResponsibilityOrder(app, order, issue) {
       <div class="wo-desc">${app.esc(order.description || issue.description || '')}</div>
       <div class="wo-meta">
         <span class="wo-badge">負責 ${app.esc(order.assigned_to || '未指派')}</span>
-        <span class="wo-badge">更新 ${app.esc(order.updated_by || '-')}</span>
+        <span class="wo-badge">更新 ${app.esc(supervisorActorLabel(order.updated_by))}</span>
         <span class="wo-badge">${app.esc(supervisorTime(order.updated_at))}</span>
         <span class="wo-badge">產線 ${app.esc(issue.line_id || '-')}</span>
       </div>
       ${editControls}
-      ${answerButton ? `<div class="role-row-actions">${answerButton}</div>` : ''}
+      <div class="role-row-actions">
+        <button class="wo-btn alt" type="button" data-on-click="openSupervisorReviewModal" data-action-args="[${supervisorJsArg(order.id)}]">查看完整紀錄</button>
+        ${answerButton}
+      </div>
     </div>
   </div>`;
 }
@@ -543,10 +576,11 @@ function renderSupervisorRiskHotlist() {
     const reasons = [
       isSupervisorOrderOverdue(order) ? '逾期' : '',
       !(order.assigned_to || '').trim() ? '未指派' : '',
-      ['critical', 'high'].includes(String(order.priority || '').toLowerCase()) ? order.priority : '',
+      ['critical', 'high'].includes(String(order.priority || '').toLowerCase())
+        ? supervisorLabel(order.priority, SUPERVISOR_PRIORITY_LABELS) : '',
     ].filter(Boolean).join(' / ');
     return `<div class="sv-risk-card">
-      <div class="risk-title">#${app.esc(order.id)} ${app.esc(order.alarm_code || 'SYMPTOM')}</div>
+      <div class="risk-title">#${app.esc(order.id)} ${app.esc(order.alarm_code && order.alarm_code !== 'SYMPTOM' ? order.alarm_code : '無警報碼')}</div>
       <div class="risk-body">
         ${app.esc(reasons || '風險')}<br>
         ${app.esc(order.machine_id || '-')} | ${app.esc(issue.line_id || '-')} | ${app.esc(String(supervisorAgeHours(order.created_at)))}h<br>
@@ -617,14 +651,25 @@ async function updateSupervisorOrder(orderId) {
   const status = app.$(`svStatus_${orderId}`)?.value || 'pending';
   try {
     await patchSupervisorOrder(app, orderId, { assigned_to: assignee, priority, status });
-    setSupervisorResult(`工單 #${orderId} 已更新`);
+    setSupervisorResult(`工單 #${orderId} 已更新`, false, 'svResponsibilityResult');
     await loadSupervisorConsole();
   } catch (error) {
-    setSupervisorResult(app.formatError(error, '工單更新失敗'), true);
+    setSupervisorResult(app.formatError(error, '工單更新失敗'), true, 'svResponsibilityResult');
   }
 }
 
-async function bulkUpdateSupervisorOrders() {
+function closeSupervisorBulkConfirm() {
+  const app = supervisorApp();
+  const modal = app?.$('svBulkConfirmModal');
+  if (!app || !modal || app.getState('supervisorBulkSubmitting')) return;
+  modal.classList.remove('show');
+  app.setState('supervisorBulkPending', null);
+  const returnFocus = app.getState('supervisorBulkReturnFocus');
+  if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
+  app.setState('supervisorBulkReturnFocus', null);
+}
+
+function bulkUpdateSupervisorOrders() {
   const app = supervisorApp();
   if (!app) {
     return;
@@ -632,37 +677,66 @@ async function bulkUpdateSupervisorOrders() {
   const orders = (app.getState('supervisorVisibleOrders') || [])
     .filter((order) => order.status !== 'completed');
   if (!orders.length) {
-    setSupervisorResult('目前清單沒有可編輯的工單', true);
+    setSupervisorResult('目前清單沒有可編輯的工單', true, 'svResponsibilityResult');
     return;
   }
   const assigneeValue = app.$('svBulkAssignee')?.value || '';
   const priority = app.$('svBulkPriority')?.value || '';
   const status = app.$('svBulkStatus')?.value || '';
   if (!assigneeValue && !priority && !status) {
-    setSupervisorResult('請至少選擇一個批次更新欄位', true);
-    return;
-  }
-  if (!window.confirm(`確定要更新目前可見的 ${orders.length} 張工單？`)) {
+    setSupervisorResult('請至少選擇一個批次更新欄位', true, 'svResponsibilityResult');
     return;
   }
   const assignedTo = assigneeValue === '__unassigned__' ? '' : assigneeValue;
+  const values = {
+    ...(assigneeValue ? { assigned_to: assignedTo } : {}),
+    ...(priority ? { priority } : {}),
+    ...(status ? { status } : {}),
+  };
+  const changes = [
+    assigneeValue ? `負責人：${assignedTo || '未指派'}` : '',
+    priority ? `優先級：${supervisorLabel(priority, SUPERVISOR_PRIORITY_LABELS)}` : '',
+    status ? `狀態：${supervisorLabel(status)}` : '',
+  ].filter(Boolean).join('；');
+  const modal = app.$('svBulkConfirmModal');
+  if (!modal) return;
+  app.setState('supervisorBulkPending', { orderIds: orders.map((order) => order.id), values });
+  app.setState('supervisorBulkReturnFocus', document.activeElement);
+  app.$('svBulkConfirmText').textContent = `將更新目前清單中的 ${orders.length} 張工單。${changes}。`;
+  modal.classList.add('show');
+  app.$('svBulkConfirmCancel')?.focus();
+}
+
+async function confirmSupervisorBulkUpdate() {
+  const app = supervisorApp();
+  const pending = app?.getState('supervisorBulkPending');
+  if (!app || !pending || app.getState('supervisorBulkSubmitting')) return;
+  app.setState('supervisorBulkSubmitting', true);
+  const submit = app.$('svBulkConfirmSubmit');
+  const cancel = app.$('svBulkConfirmCancel');
+  submit.disabled = true;
+  cancel.disabled = true;
+  submit.textContent = '更新中…';
   let updated = 0;
   const failedIds = [];
-  for (const order of orders) {
-    try {
-      const values = {
-        ...(assigneeValue ? { assigned_to: assignedTo } : {}),
-        ...(priority ? { priority } : {}),
-        ...(status ? { status } : {}),
-      };
-      await patchSupervisorOrder(app, order.id, values);
-      updated += 1;
-    } catch (_) {
-      failedIds.push(order.id);
+  try {
+    for (const orderId of pending.orderIds) {
+      try {
+        await patchSupervisorOrder(app, orderId, pending.values);
+        updated += 1;
+      } catch (_) {
+        failedIds.push(orderId);
+      }
     }
+    const failedText = failedIds.length ? `；失敗：${failedIds.join(', ')}` : '';
+    setSupervisorResult(`批次更新完成：${updated} 張已更新${failedText}`, failedIds.length > 0, 'svResponsibilityResult');
+  } finally {
+    app.setState('supervisorBulkSubmitting', false);
+    submit.disabled = false;
+    cancel.disabled = false;
+    submit.textContent = '確認更新';
+    closeSupervisorBulkConfirm();
   }
-  const failedText = failedIds.length ? `；失敗：${failedIds.join(', ')}` : '';
-  setSupervisorResult(`批次更新完成：${updated} 張已更新${failedText}`, failedIds.length > 0);
   await loadSupervisorConsole();
 }
 
@@ -676,7 +750,7 @@ function renderSupervisorLineOverview(issueStats, orderStats) {
   const machineEntries = orderStats?.top_machines || [];
   target.innerHTML = `
     <div class="role-mini-grid">
-      ${lineEntries.length ? lineEntries.map(([line, count]) => `<div class="role-mini-card"><span>${app.esc(line)}</span><b>${count}</b><small>issues</small></div>`).join('') : supervisorEmpty('沒有產線 Issue 統計')}
+      ${lineEntries.length ? lineEntries.map(([line, count]) => `<div class="role-mini-card"><span>${app.esc(line)}</span><b>${count}</b><small>問題</small></div>`).join('') : supervisorEmpty('目前沒有產線問題統計')}
     </div>
     <div class="role-subtitle">高頻機台</div>
     <div class="role-mini-grid">
@@ -694,23 +768,35 @@ function renderSupervisorAudit() {
   const events = [
     ...issues.flatMap((issue) => (Array.isArray(issue.issue_history) ? issue.issue_history.map((event) => ({ ...event, source_id: issue.issue_id, audit_source: 'issue' })) : [])),
     ...orders.flatMap((order) => (Array.isArray(order.work_order_history) ? order.work_order_history.map((event) => ({ ...event, source_id: order.id, audit_source: 'work order' })) : [])),
-  ].sort((left, right) => new Date(right.created_at || 0) - new Date(left.created_at || 0)).slice(0, 12);
+  ].sort((left, right) => new Date(right.created_at || 0) - new Date(left.created_at || 0));
+  const limit = app.getState('supervisorAuditLimit') || 12;
+  const moreRow = app.$('svAuditMoreRow');
+  if (moreRow) moreRow.hidden = events.length <= limit;
   if (!events.length) {
     target.innerHTML = supervisorEmpty('尚無稽核事件');
     return;
   }
-  target.innerHTML = events.map((event) => {
-    const statusText = event.from_status || event.to_status ? `${event.from_status || '-'} -> ${event.to_status || '-'}` : '';
+  target.innerHTML = events.slice(0, limit).map((event) => {
+    const statusText = event.from_status || event.to_status
+      ? `${window.AlarmAudit.statusLabel(event.from_status)} → ${window.AlarmAudit.statusLabel(event.to_status)}` : '';
     const changes = window.AlarmAudit?.renderChanges(app, event) || '';
+    const source = window.AlarmAudit.sourceLabel(event.audit_source);
+    const action = window.AlarmAudit.actionLabel(event.action, event.audit_source);
     return `<div class="audit-event">
       <div class="audit-dot"></div>
       <div class="audit-body">
-        <div class="audit-title">${app.esc(event.audit_source)} ${app.esc(event.source_id)} ${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
-        <div class="audit-meta">${app.esc(event.action || 'updated')} 由 ${app.esc(event.user_id || 'system')} | ${app.esc(supervisorTime(event.created_at))}</div>
+        <div class="audit-title">${app.esc(source)} ${app.esc(event.source_id)} ${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
+        <div class="audit-meta">${app.esc(action)} 由 ${app.esc(event.user_id === 'system' ? '系統' : (event.user_id || '系統'))} | ${app.esc(supervisorTime(event.created_at))}</div>
         ${changes}
       </div>
     </div>`;
   }).join('');
+}
+
+function showMoreSupervisorAudit() {
+  const app = supervisorApp();
+  app.setState('supervisorAuditLimit', (app.getState('supervisorAuditLimit') || 12) + 12);
+  renderSupervisorAudit();
 }
 
 async function loadSupervisorConsole() {
@@ -741,7 +827,7 @@ async function loadSupervisorConsole() {
     renderSupervisorLineOverview(issueStats, orderStats);
     renderSupervisorAudit();
   } catch (error) {
-    setSupervisorResult(app.formatError(error, 'Supervisor console 載入失敗'), true);
+    setSupervisorResult(app.formatError(error, '主管工作台載入失敗'), true);
   }
 }
 
@@ -753,14 +839,7 @@ async function verifySupervisorOrder(orderId) {
     return;
   }
   try {
-    await app.apiJson(`/work-orders/${encodeURIComponent(orderId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        status: 'verified',
-        ...(order.version === undefined ? {} : { version: order.version }),
-      }),
-    });
+    await patchSupervisorOrder(app, orderId, { status: 'verified' });
     setSupervisorResult(`工單 #${orderId} 已驗證`);
     closeSupervisorReviewModal();
     await loadSupervisorConsole();
@@ -769,13 +848,22 @@ async function verifySupervisorOrder(orderId) {
   }
 }
 
+function setSupervisorReworkError(message, invalidInput = true) {
+  const app = supervisorApp();
+  const input = app?.$('svReworkNote');
+  const errorBox = app?.$('svReworkError');
+  if (errorBox) errorBox.textContent = message;
+  if (message && invalidInput) input?.setAttribute?.('aria-invalid', 'true');
+  else input?.removeAttribute?.('aria-invalid');
+}
+
 function cancelSupervisorRework() {
   const app = supervisorApp();
   if (!app || app.getState('supervisorReworkSubmitting')) return;
   app.$('svReworkForm')?.classList.add('u-hidden');
   app.$('svReviewActions')?.classList.remove('u-hidden');
   if (app.$('svReworkNote')) app.$('svReworkNote').value = '';
-  if (app.$('svReworkError')) app.$('svReworkError').textContent = '';
+  setSupervisorReworkError('');
   app.setState('supervisorReworkIssueId', null);
   app.setState('supervisorReworkVersion', undefined);
 }
@@ -798,14 +886,13 @@ async function submitSupervisorRework() {
   const issueId = app?.getState('supervisorReworkIssueId');
   if (!app || !issueId || app.getState('supervisorReworkSubmitting')) return;
   const input = app.$('svReworkNote');
-  const errorBox = app.$('svReworkError');
   const note = (input?.value || '').trim();
   if (!note || note.length > 9000) {
-    errorBox.textContent = !note ? '請填寫退回原因。' : '退回原因請勿超過 9000 字。';
+    setSupervisorReworkError(!note ? '請填寫退回原因。' : '退回原因請勿超過 9000 字。');
     input?.focus();
     return;
   }
-  errorBox.textContent = '';
+  setSupervisorReworkError('');
   app.setState('supervisorReworkSubmitting', true);
   app.$('svReworkSubmit').disabled = true;
   app.$('svReworkCancel').disabled = true;
@@ -822,11 +909,11 @@ async function submitSupervisorRework() {
       }),
     });
     app.setState('supervisorReworkSubmitting', false);
-    setSupervisorResult(`Issue ${issueId} 已退回重工`);
+    setSupervisorResult(`問題 ${issueId} 已退回重工`);
     closeSupervisorReviewModal();
     await loadSupervisorConsole();
   } catch (error) {
-    errorBox.textContent = app.formatError(error, '退回重工失敗；請重新載入工單確認狀態後再操作。');
+    setSupervisorReworkError(app.formatError(error, '退回重工失敗；請重新載入工單確認狀態後再操作。'), false);
   } finally {
     app.setState('supervisorReworkSubmitting', false);
     app.$('svReworkSubmit').disabled = false;
@@ -852,10 +939,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     app.$(id)?.addEventListener('input', renderSupervisorResponsibility);
     app.$(id)?.addEventListener('change', renderSupervisorResponsibility);
   });
+  app.$('svAuditMore')?.addEventListener('click', showMoreSupervisorAudit);
   app.$('svReviewModal')?.addEventListener('click', (event) => {
     if (event.target === app.$('svReviewModal')) closeSupervisorReviewModal();
   });
+  app.$('svBulkConfirmModal')?.addEventListener('click', (event) => {
+    if (event.target === app.$('svBulkConfirmModal')) closeSupervisorBulkConfirm();
+  });
+  app.$('svReworkNote')?.addEventListener('input', () => setSupervisorReworkError(''));
   document.addEventListener('keydown', (event) => {
+    if (app.$('svBulkConfirmModal')?.classList.contains('show')) {
+      if (event.key === 'Escape') {
+        closeSupervisorBulkConfirm();
+      } else if (event.key === 'Tab') {
+        const buttons = [app.$('svBulkConfirmCancel'), app.$('svBulkConfirmSubmit')]
+          .filter((button) => button && !button.disabled);
+        if (buttons.length && (event.shiftKey && document.activeElement === buttons[0] ||
+          !event.shiftKey && document.activeElement === buttons[buttons.length - 1])) {
+          event.preventDefault();
+          (event.shiftKey ? buttons[buttons.length - 1] : buttons[0]).focus();
+        }
+      }
+      return;
+    }
     if (event.key === 'Escape' && app.$('svReviewModal')?.classList.contains('show')) {
       closeSupervisorReviewModal();
     }
@@ -873,3 +979,5 @@ window.submitSupervisorRework = submitSupervisorRework;
 window.exportSupervisorCsv = exportSupervisorCsv;
 window.updateSupervisorOrder = updateSupervisorOrder;
 window.bulkUpdateSupervisorOrders = bulkUpdateSupervisorOrders;
+window.closeSupervisorBulkConfirm = closeSupervisorBulkConfirm;
+window.confirmSupervisorBulkUpdate = confirmSupervisorBulkUpdate;

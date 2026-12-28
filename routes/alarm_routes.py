@@ -42,6 +42,7 @@ from services.transactions import json_transactional, postgres_transactional
 from storage import DB_PATH
 from services.ai_usage import AIUsageGuard, AIUsageLimitExceeded
 from services.company_config import resolve_manual
+from services.knowledge_visibility import public_retrieval_doc
 from storage import ALARM_LOG_PATH, append_jsonl, read_jsonl
 from issues import _load_issues, create_issue_dict, get_issue_dict, set_issue_work_order
 from work_orders import create_order_dict, get_order_dict
@@ -346,7 +347,7 @@ async def trigger_alarm(
     try:
         engine = get_engine(manual_name)
         if engine.ready:
-            docs = engine.retrieve(req.alarm_code, top_k=2)
+            docs = [public_retrieval_doc(doc) for doc in engine.retrieve(req.alarm_code, top_k=2)]
             if docs:
                 rag_preview = build_rag_preview(docs)
                 rag_suggestion = "\n\n".join([

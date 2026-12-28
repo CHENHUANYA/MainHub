@@ -57,8 +57,13 @@ async def test_assigned_technician_can_see_and_resubmit_returned_record(returned
 ])
 def test_revision_visibility_remains_narrow(returned_order, changes):
     order = {**returned_order, **changes}
-    assert not auth.can_view_work_order(TECH, order)
+    assert auth.can_view_work_order(TECH, order) == (
+        order.get("assigned_to") == TECH["user_id"]
+        and order.get("status") in {"completed", "verified"}
+        and not order.get("deleted_at")
+    )
     assert not auth.can_revise_work_order_knowledge(TECH, order)
+    assert not auth.can_update_work_order(TECH, order, None)
 
 
 @pytest.mark.anyio

@@ -234,8 +234,8 @@ def test_postgres_work_order_page_enforces_role_and_status_filters(monkeypatch):
             limit=20, role="viewer", user_id="viewer01", line_scope=[]
         )
 
-        assert {item["id"] for item in maintenance} == {"WO-OPEN", "WO-OWN", "WO-LINE-B"}
-        assert maintenance_total == 3
+        assert {item["id"] for item in maintenance} == {"WO-OPEN", "WO-OWN", "WO-DONE", "WO-LINE-B"}
+        assert maintenance_total == 4
         assert operator_total == 5
         assert all(item["issue_id"] != "ISS-WO-LINE-B" for item in operator)
         assert completed_total == 1

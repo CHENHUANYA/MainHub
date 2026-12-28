@@ -581,6 +581,7 @@ header{
 .ref-table .ref-sev.sev-info{background:var(--acc)}
 
 .ref-hidden{display:none !important}
+.ref-empty-row td{text-align:center;color:var(--dim);padding:20px 12px}
 .ref-count{font-size:11px;color:var(--dim);margin-bottom:10px;font-family:var(--mono)}
 
 /* ═══ PHASE 1 — Chat source citation + save button ═══ */

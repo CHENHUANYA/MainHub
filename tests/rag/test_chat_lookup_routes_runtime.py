@@ -45,6 +45,9 @@ def test_not_ready_chat_returns_and_persists_unavailable_answer(monkeypatch, str
             assert "data: [DONE]" in body
         else:
             assert response["rag"]["citation_count"] == 0
+            assert response["rag"]["answer_state"] == "unavailable"
+            assert "沒有可查詢的資料" in response["choices"][0]["message"]["content"]
+            assert "docker" not in response["choices"][0]["message"]["content"]
 
     assert save_answer.call_args.kwargs["answer_state"] == "unavailable"
     assert save_answer.call_args.kwargs["tokenizer_version"] == "none"
@@ -152,7 +155,7 @@ def test_empty_buffered_stream_becomes_unavailable_fallback(monkeypatch):
 
 def test_chat_route_wrappers_validate_and_forward(monkeypatch):
     handle = AsyncMock(return_value={"forwarded": True})
-    monkeypatch.setattr(chat_lookup_routes, "handle_chat", handle)
+    monkeypatch.setattr(chat_lookup_routes, "limited_chat", handle)
 
     assert asyncio.run(chat_lookup_routes.chat_default(REQUEST, collection="808d", actor={})) == {
         "status": "error",
@@ -201,32 +204,25 @@ def test_retrieve_route_covers_blank_not_ready_and_ready(monkeypatch):
     record_query.assert_called_once()
 
 
-def test_lookup_route_covers_validation_success_missing_and_failure(monkeypatch):
-    class Engine:
-        ready = True
-
-        def __init__(self, outcome):
-            self.outcome = outcome
-
-        def lookup_code(self, code):
-            assert code == "3000"
-            if isinstance(self.outcome, Exception):
-                raise self.outcome
-            return self.outcome
-
-    monkeypatch.setattr(chat_lookup_routes, "get_existing_engine", lambda _collection: Engine(None))
+def test_lookup_route_covers_validation_success_missing_and_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(chat_lookup_routes, "DB_PATH", str(tmp_path))
+    (tmp_path / "bm25_808d.pkl").touch()
+    monkeypatch.setattr(chat_lookup_routes, "lookup_indexed_alarm", lambda _collection, _code: None)
     invalid = asyncio.run(chat_lookup_routes.lookup_alarm("808d", "abc", actor=ACTOR))
     assert invalid.status_code == 400
     assert json.loads(invalid.body)["error"] == "Invalid alarm code"
     assert "not found" in asyncio.run(chat_lookup_routes.lookup_alarm("808d", "3000", actor=ACTOR))["error"]
 
-    monkeypatch.setattr(chat_lookup_routes, "get_existing_engine", lambda _collection: Engine({"text": DOC["text"], "meta": DOC["meta"]}))
+    monkeypatch.setattr(chat_lookup_routes, "lookup_indexed_alarm", lambda _collection, _code: {"text": DOC["text"], "meta": DOC["meta"]})
     found = asyncio.run(chat_lookup_routes.lookup_alarm("808d", "Alarm 3000", actor=ACTOR))
     assert found["found"] is True
     assert found["metadata"]["doc_id"] == "doc-1"
     assert found["alarm_type"]
 
-    monkeypatch.setattr(chat_lookup_routes, "get_existing_engine", lambda _collection: Engine(RuntimeError("lookup failed")))
+    def failed_lookup(_collection, _code):
+        raise RuntimeError("lookup failed")
+
+    monkeypatch.setattr(chat_lookup_routes, "lookup_indexed_alarm", failed_lookup)
     with (
         patch.object(chat_lookup_routes, "record_chat_error"),
         patch.object(chat_lookup_routes, "record_query"),
@@ -237,6 +233,19 @@ def test_lookup_route_covers_validation_success_missing_and_failure(monkeypatch)
         "error": "Lookup service unavailable",
         "error_code": "LOOKUP_UNAVAILABLE",
     }
+
+
+def test_lookup_indexed_alarm_uses_exact_manual_sections_without_loading_models(monkeypatch):
+    sections = [
+        {"code": "3000", "type": "workorder", "text": "not a manual alarm"},
+        {"code": "3000", "type": "alarm", "text": "Emergency stop", "title": "Emergency stop"},
+        {"code": "3001", "type": "alarm", "text": "Other alarm"},
+    ]
+    monkeypatch.setattr(chat_lookup_routes, "load_signed_pickle", lambda _path: {"sections": sections})
+    with patch.object(chat_lookup_routes, "get_existing_engine") as get_engine:
+        found = chat_lookup_routes.lookup_indexed_alarm("808d", "3000")
+    assert found == {"text": "Emergency stop", "meta": {"code": "3000", "type": "alarm", "title": "Emergency stop"}}
+    get_engine.assert_not_called()
 
 
 def test_answer_and_models_routes_cover_auth_and_validation(monkeypatch):

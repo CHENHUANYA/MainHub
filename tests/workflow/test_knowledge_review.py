@@ -21,6 +21,9 @@ class KnowledgeReviewTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(work_orders, "DB_DIR", str(self.tmp_root)),
             patch.object(work_orders, "WO_FILE", str(self.tmp_root / "work_orders.json")),
+            patch.object(work_orders, "postgres_store_enabled", return_value=False),
+            patch("services.transactions.postgres_store_enabled", return_value=False),
+            patch("issues.postgres_store_enabled", return_value=False),
         ]
         for item in self.patches:
             item.start()
@@ -72,6 +75,50 @@ class KnowledgeReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(order["kb_candidate"])
         self.assertEqual("pending_review", order["kb_review_status"])
         self.assertEqual("", order["kb_ingested_at"])
+
+    async def test_returned_knowledge_can_be_resubmitted_only_by_assigned_technician(self):
+        order = await self.complete_candidate()
+        order["kb_review_status"] = "needs_revision"
+        order["kb_review_note"] = "Add inspection detail"
+        work_orders._save_orders([order])
+
+        page = await work_orders.api_page_orders(limit=50, actor=MAINTENANCE)
+        self.assertEqual([order["id"]], [item["id"] for item in page["orders"]])
+        other_technician = {**MAINTENANCE, "user_id": "maintenance02"}
+        other_page = await work_orders.api_page_orders(limit=50, actor=other_technician)
+        self.assertEqual([], other_page["orders"])
+        other_update = await work_orders.api_update_order(
+            order["id"], work_orders.UpdateWorkOrder(notes="Unauthorized", version=order["version"]),
+            actor=other_technician,
+        )
+        self.assertEqual("error", other_update["status"])
+        denied = await work_orders.api_update_order(
+            order["id"], work_orders.UpdateWorkOrder(priority="high", version=order["version"]), actor=MAINTENANCE,
+        )
+        self.assertEqual("error", denied["status"])
+        stale = await work_orders.api_update_order(
+            order["id"], work_orders.UpdateWorkOrder(notes="More detail", version=0), actor=MAINTENANCE,
+        )
+        self.assertEqual("error", stale["status"])
+
+        revised = await work_orders.api_update_order(
+            order["id"], work_orders.UpdateWorkOrder(
+                repair_action="Cleaned sensor, inspected contacts, and reset emergency stop",
+                version=order["version"],
+            ), actor=MAINTENANCE,
+        )
+        self.assertEqual("ok", revised["status"], revised)
+        saved = revised["order"]
+        self.assertEqual("pending_review", saved["kb_review_status"])
+        self.assertEqual(order["status"], saved["status"])
+        self.assertEqual(order["completed_at"], saved["completed_at"])
+        self.assertEqual(order["kb_review_note"], saved["kb_review_note"])
+        self.assertEqual(order["version"] + 1, saved["version"])
+
+        retry = await work_orders.api_update_order(
+            order["id"], work_orders.UpdateWorkOrder(notes="Again", version=saved["version"]), actor=MAINTENANCE,
+        )
+        self.assertEqual("error", retry["status"])
 
     async def test_admin_approval_ingests_and_records_review(self):
         order = await self.complete_candidate()
@@ -146,7 +193,9 @@ class KnowledgeReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["auto_ingested"])
         self.assertIn("[維修工單]", text)
         self.assertIn("機台: CNC-01", text)
-        self.assertIn("備註: Verified on line", text)
+        self.assertNotIn("備註:", text)
+        self.assertNotIn("技師:", text)
+        self.assertNotIn("完成時間:", text)
         self.assertNotIn("???", text)
 
     async def test_non_admin_cannot_review_candidate(self):

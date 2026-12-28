@@ -29,7 +29,7 @@ from api_schemas import (
     IssuesResponse,
 )
 from audit_history import append_history, field_changes, history_list
-from auth import actor_id, actor_role, can_reference_rag_answer, can_update_issue, can_view_issue, get_actor
+from auth import actor_id, actor_role, can_reference_rag_answer, can_update_issue, can_view_issue, get_actor, line_allowed
 from pagination import InvalidCursor, decode_cursor, encode_cursor, paginate_records
 from repositories.postgres_workflow import PostgresIssueRepository
 from repositories.postgres_content import PostgresSettingsRepository
@@ -454,20 +454,34 @@ def sync_issue_from_work_order(order: dict) -> Optional[dict]:
 async def api_create_issue(req: CreateIssue, actor: dict = Depends(get_actor)):
     if not actor_id(actor):
         return {"status": "error", "message": "Not authenticated"}
-    if actor_role(actor) not in ("operator", "supervisor", "admin"):
+    role = actor_role(actor)
+    if role not in ("operator", "supervisor", "admin"):
         return {"status": "error", "message": "Permission denied"}
+    line_id = (req.line_id or "").strip()
+    try:
+        req.manual, line_id = resolve_manual(req.manual, req.machine_id, line_id)
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    if role == "operator":
+        line_scope = actor.get("line_scope")
+        scope = [
+            value.strip() for value in (line_scope if isinstance(line_scope, list) else [])
+            if isinstance(value, str) and value.strip() and value.strip() != "*"
+        ]
+        scope = list(dict.fromkeys(scope))
+        if len(scope) == 1 and "*" not in (line_scope or []):
+            if line_id and line_id != scope[0]:
+                return {"status": "error", "message": "Permission denied"}
+            line_id = scope[0]
+        elif not line_id or not line_allowed(actor, line_id):
+            return {"status": "error", "message": "Permission denied"}
     if req.rag_answer_id:
         answer = rag_answers.get(req.rag_answer_id)
         if answer is None:
             return {"status": "error", "message": "RAG answer not found"}
         if not can_reference_rag_answer(actor, answer):
             return {"status": "error", "message": "Permission denied"}
-    try:
-        req.manual, req.line_id = resolve_manual(req.manual, req.machine_id, req.line_id)
-    except ValueError as exc:
-        return {"status": "error", "message": str(exc)}
-    from auth import line_allowed
-    if req.line_id and not line_allowed(actor, req.line_id):
+    if line_id and not line_allowed(actor, line_id):
         return {"status": "error", "message": "Permission denied"}
     created_by = actor_id(actor)
     if postgres_store_enabled():
@@ -476,7 +490,7 @@ async def api_create_issue(req: CreateIssue, actor: dict = Depends(get_actor)):
             description=req.description,
             source=req.source or "operator",
             manual=req.manual or default_manual(),
-            line_id=req.line_id or "",
+            line_id=line_id,
             alarm_code=req.alarm_code or "",
             severity=req.severity or "medium",
             created_by=created_by,
@@ -491,7 +505,7 @@ async def api_create_issue(req: CreateIssue, actor: dict = Depends(get_actor)):
         description=req.description,
         source=req.source or "operator",
         manual=req.manual or default_manual(),
-        line_id=req.line_id or "",
+        line_id=line_id,
         alarm_code=req.alarm_code or "",
         severity=req.severity or "medium",
         created_by=created_by,
@@ -818,6 +832,9 @@ async def api_update_issue(issue_id: str, req: UpdateIssue, actor: dict = Depend
         if value is not None and issue.get(field) != value:
             issue[field] = value
             changed_fields.append(field)
+    if is_reopen and issue.get("resolution_summary"):
+        issue["resolution_summary"] = ""
+        changed_fields.append("resolution_summary")
     if req.operator_note is not None:
         _append_operator_note(issue, req.operator_note, updated_by)
 

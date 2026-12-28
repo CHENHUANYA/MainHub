@@ -217,7 +217,7 @@ function renderAdminUser(app, user) {
         </select></label>
         <label class="admin-form-field">產線範圍<input class="wo-input" id="adminScope_${safeId}" value="${adminAttr(lineScope)}" placeholder="LINE-A, LINE-B 或 *" aria-label="${safeId} 的產線範圍"></label>
         <div class="wo-actions u-mt-0">
-          <button class="wo-btn alt" type="button" data-on-click="resetAdminPassword" data-action-args="[${adminJsArg(userId)}]">協助重設密碼</button>
+          ${userId === app.currentUserId() ? '' : `<button class="wo-btn alt" type="button" data-on-click="resetAdminPassword" data-action-args="[${adminJsArg(userId)}]">協助重設密碼</button>`}
           <button class="wo-btn alt" type="button" data-on-click="revokeAdminUserSessions" data-action-args="[${adminJsArg(userId)}]">登出所有裝置</button>
           <button class="wo-btn alt" type="button" data-on-click="saveAdminUser" data-action-args="[${adminJsArg(userId)}]">儲存</button>
           <button class="wo-btn ${active ? 'danger' : 'alt'}" type="button" data-on-click="toggleAdminUser" data-action-args="[${adminJsArg(userId)}, ${active ? 'false' : 'true'}]">${active ? '停用' : '啟用'}</button>
@@ -326,39 +326,54 @@ function renderAdminKbDocuments() {
     : `<div class="admin-empty-friendly"><div class="empty-icon">${search ? '🔍' : '📂'}</div><div class="empty-title">${search ? '找不到符合的文件' : '這個設備還沒有文件'}</div><div class="empty-desc">${search ? '試試其他關鍵字或清除搜尋。' : '從下方上傳 PDF 或新增文字，開始建立知識庫。AI 會從這些資料中學習。'}</div></div>`;
 }
 
-function renderAdminAudit(ingestEntries, settings) {
+function renderAdminAudit(ingestEntries, settingChanges) {
   const app = adminApp();
   const target = app?.$('adminAuditList');
   if (!app || !target) {
     return;
   }
+  const activityLabels = {
+    text: '文字匯入', file: '檔案匯入', pdf: 'PDF 匯入', delete: '刪除知識庫文件',
+    settings_updated: '設定已更新', kb_event: '知識庫事件',
+  };
   const events = [
     ...(ingestEntries || []).map((entry) => ({
-      title: entry.action || entry.type || 'kb_event',
+      title: activityLabels[entry.action || entry.type] || entry.action || entry.type || activityLabels.kb_event,
       actor: entry.updated_by || entry.user_id || 'system',
       time: entry.time || entry.imported_at,
-      detail: entry.filename || entry.title || entry.doc_id || entry.collection || '',
+      detail: String(entry.filename || entry.title || entry.doc_id || entry.collection || '').replace(/^Work order /, '工單 '),
     })),
-    settings?.updated_at ? {
-      title: 'settings_updated',
-      actor: settings.updated_by || 'admin',
-      time: settings.updated_at,
-      detail: `預設手冊：${settings.default_manual}；登入有效時間：${settings.session_hours} 小時`,
-    } : null,
+    ...(settingChanges || []).map((entry) => ({
+      title: '系統設定變更',
+      actor: entry.user_id || 'admin',
+      time: entry.created_at,
+      detail: (entry.changes || []).map((change) => {
+        const labels = {
+          default_manual: '預設手冊',
+          session_hours: '登入有效時數',
+          allow_operator_reopen: '允許 Operator 重開',
+        };
+        const displayValue = (value) => {
+          if (change.field === 'allow_operator_reopen') return value === true ? '是' : '否';
+          if (change.field === 'default_manual') return String(value || '').toUpperCase();
+          if (change.field === 'session_hours') return `${value} 小時`;
+          return String(value ?? '');
+        };
+        return `${labels[change.field] || change.field}：${displayValue(change.from)} → ${displayValue(change.to)}`;
+      }).join('；'),
+    })),
   ].filter(Boolean).sort((left, right) => new Date(right.time || 0) - new Date(left.time || 0)).slice(0, 12);
   app.setState('adminAuditEvents', events);
   if (!events.length) {
     target.innerHTML = adminEmpty('wo-empty', '尚無系統稽核事件');
     return;
   }
-  const auditLabels = { text: '文字知識入庫', pdf: 'PDF 文件匯入', excel: 'Excel 資料匯入',
-    import: '資料匯入', workorder: '工單知識入庫', kb_event: '知識庫更新', settings_updated: '更新系統設定' };
   target.innerHTML = events.map((event) => `<div class="audit-event">
     <div class="audit-dot"></div>
     <div class="audit-body">
-      <div class="audit-title">${app.esc(auditLabels[event.title] || event.title)}</div>
-      <div class="audit-meta">${app.esc(event.actor === 'system' ? '系統' : event.actor)} · ${app.esc(adminTime(event.time))}</div>
-      <div class="audit-fields">${app.esc(String(event.detail).replace(/^Work order /, '工單 '))}</div>
+      <div class="audit-title">${app.esc(event.title)}</div>
+      <div class="audit-meta">${app.esc(event.actor === 'system' ? '系統' : event.actor)} | ${app.esc(adminTime(event.time))}</div>
+      <div class="audit-fields">${app.esc(event.detail)}</div>
     </div>
   </div>`).join('');
 }
@@ -411,7 +426,7 @@ function normalizeAdminQualityItems(orders, feedbackEntries) {
       correctness,
       coverage,
       missing_info: missingInfo,
-      expected_fix: order.llm_expected_fix || order.resolution || order.repair_action || '',
+      expected_fix: order.llm_expected_fix || '',
       kb_candidate: isCandidate,
       kb_review_status: reviewStatus,
       kb_review_note: order.kb_review_note || '',
@@ -589,7 +604,7 @@ function renderAdminQualityItem(app, item) {
         ${item.query ? `<p class="wo-desc">❓ 問題：${app.esc(item.query)}</p>` : ''}
         ${item.type === 'work_order'
           ? [['root_cause', '根本原因'], ['repair_action', '實際維修動作'], ['resolution', '處理結果／解決方案'], ['notes', '維修備註／補充內容']]
-            .map(([key, label]) => `<div class="admin-work-detail"><strong>${label}</strong><p class="wo-desc">${app.esc(item[key] || '未填寫')}</p></div>`).join('')
+            .map(([key, label]) => `<div class="admin-work-detail"><strong>${label}</strong><p class="wo-desc">${app.esc((key === 'notes' ? window.AlarmAudit?.displayNote(item[key]) : item[key]) || '未填寫')}</p></div>`).join('')
           : item.expected_fix ? `<p class="wo-desc">💡 建議補充／處理方式：${app.esc(item.expected_fix)}</p>` : ''}
         <p class="admin-help">🕐 更新時間：${app.esc(adminTime(item.time))}</p>
         ${item.answer_id ? `<p class="admin-help">🏷️ 回答編號：${app.esc(item.answer_id)}</p>` : ''}
@@ -918,7 +933,7 @@ async function revokeAdminSession(tokenPrefix) {
   }
 }
 
-async function loadAdminSettings() {
+async function loadAdminSettings(announce = false) {
   const app = adminApp();
   if (!app) {
     return null;
@@ -926,12 +941,15 @@ async function loadAdminSettings() {
   try {
     const data = await adminJson('/system-settings', undefined, 'settings load failed');
     const settings = data.settings || {};
-    app.$('adminDefaultManual').value = settings.default_manual || window.AlarmApp.getState('defaultManual');
+    app.$('adminDefaultManual').value = settings.default_manual || app.getState('defaultManual');
     app.$('adminSessionHours').value = String(settings.session_hours || 12);
-    app.$('adminSessionHours').disabled = settings.session_hours_source === 'environment';
+    const sessionHoursManagedByDeployment = settings.session_hours_source === 'environment';
+    app.$('adminSessionHours').disabled = sessionHoursManagedByDeployment;
+    app.$('adminSessionHoursNote').hidden = !sessionHoursManagedByDeployment;
     app.$('adminAllowOperatorReopen').checked = Boolean(settings.allow_operator_reopen);
     app.setState('adminSettingsRevision', settings.revision || '');
-    setAdminResult('adminSettingsResult', settings.updated_by ? `設定已載入，最後更新者 ${settings.updated_by}` : '設定已載入');
+    app.setState('adminSessionHoursManagedByDeployment', sessionHoursManagedByDeployment);
+    if (announce) setAdminResult('adminSettingsResult', '設定已重新載入。');
     return settings;
   } catch (error) {
     setAdminResult('adminSettingsResult', app.formatError(error, '設定載入失敗'), true);
@@ -957,8 +975,10 @@ async function saveAdminSettings() {
     }, '設定儲存失敗');
     app.setState('adminSettingsRevision', data.settings.revision || '');
     app.setState('defaultManual', data.settings.default_manual);
-    setAdminResult('adminSettingsResult', `設定已儲存，updated_by=${data.settings.updated_by || app.currentUserId()}`);
-    loadAdminConsole();
+    await loadAdminConsole();
+    setAdminResult('adminSettingsResult', data.changed === false
+      ? '設定沒有變更。'
+      : `設定已儲存，更新者 ${data.settings.updated_by || app.currentUserId()}`);
   } catch (error) {
     setAdminResult('adminSettingsResult', app.formatError(error, '設定儲存失敗'), true);
   }
@@ -1208,7 +1228,7 @@ function resetAdminPassword(userId) {
   const app = adminApp();
   if (!app) return;
   const user = (app.getState('adminUsers') || []).find(item => String(item.user_id) === String(userId));
-  if (!user) return;
+  if (!user || userId === app.currentUserId()) return;
   window.PasswordSettings.openReset(user, async () => {
     setAdminResult('adminUserResult', `${userId} 臨時密碼已設定，原密碼與所有登入已失效；請本人登入後設定個人密碼。`);
     try {
@@ -1279,13 +1299,14 @@ async function loadAdminConsole() {
     return;
   }
   try {
-    const [usersData, ingestLog, settings, feedbackStats, workStats, workOrdersData] = await Promise.all([
+    const [usersData, ingestLog, settings, feedbackStats, workStats, workOrdersData, settingHistory] = await Promise.all([
       app.apiJson('/users'),
       app.apiJson('/ingest-log').catch(() => ({ entries: [] })),
       loadAdminSettings(),
       app.apiJson('/feedback/stats').catch(() => ({ total: 0, rate: '0%' })),
       app.apiJson('/work-orders/stats').catch(() => ({ open_orders: 0, overdue_open: 0 })),
       app.apiPaged('/work-orders/page', 'orders').catch(() => ({ orders: [] })),
+      app.apiJson('/system-settings/history').catch(() => ({ entries: [] })),
     ]);
     const users = usersData.users || [];
     const entries = ingestLog.entries || [];
@@ -1301,7 +1322,7 @@ async function loadAdminConsole() {
     renderAdminUsers(users);
     renderAdminImportLog(entries);
     await loadAdminImportHistory();
-    renderAdminAudit(entries, settings);
+    renderAdminAudit(entries, settingHistory.entries || []);
     renderAdminQuality(feedbackStats, workOrders);
     await loadAdminKb();
     await loadAdminKbHealth();

@@ -787,6 +787,16 @@ body[data-page="supervisor"] .role-console {
   gap: 10px;
 }
 
+.sv-bulk-confirm-card { max-width: 480px; }
+.sv-bulk-confirm-text {
+  margin: 0;
+  color: var(--text2);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.sv-bulk-confirm-actions { justify-content: flex-end; }
+.sv-bulk-confirm-actions .wo-btn:disabled { opacity: 0.6; cursor: wait; }
+
 .sv-review-modal-card {
   width: min(94vw, 880px);
   max-width: 880px;
@@ -875,6 +885,43 @@ body[data-page="supervisor"] .role-console {
   background: var(--surface2);
 }
 .sv-review-field.wide { grid-column: 1 / -1; }
+.sv-review-field#svReworkForm {
+  margin-bottom: 14px;
+}
+#svReworkNote[aria-invalid="true"],
+#svReworkNote[aria-invalid="true"]:focus {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16);
+}
+#svReworkError:empty { display: none; }
+#svReworkError:not(:empty) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(220, 38, 38, 0.32);
+  border-left: 4px solid var(--red);
+  border-radius: var(--r-sm);
+  background: var(--red-bg);
+  color: #a61b1b;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+#svReworkError:not(:empty)::before {
+  content: "!";
+  display: inline-grid;
+  flex: 0 0 20px;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--red);
+  color: white;
+  font-size: 13px;
+  line-height: 1;
+}
 .sv-review-field h3 {
   margin: 0 0 7px;
   font-size: 12px;

@@ -45,11 +45,13 @@
   function requireAuth() {
     const page = document.body?.dataset?.page || '';
     if (page === 'login') {
-      return;
+      return true;
     }
     if (!readAuthUser()) {
       window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+      return false;
     }
+    return true;
   }
 
   function roleHome(role) {
@@ -63,6 +65,7 @@
       return;
     }
     const role = readAuthUser()?.role || '';
+    if (!role) return;
     if (allowedRoles.includes(role)) {
       return;
     }
@@ -183,7 +186,8 @@
     apiPaged,
   };
 
-  requireAuth();
-  enforcePageAccess();
-  pruneRoleNavigation();
+  if (requireAuth()) {
+    enforcePageAccess();
+    pruneRoleNavigation();
+  }
 })();

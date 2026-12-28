@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Alarm RAG 管理後台</title>
   <link rel="stylesheet" href="/static/css/tokens.css?v=1">
-  <link rel="stylesheet" href="/static/css/admin.css?v=admin-forms-2">
+  <link rel="stylesheet" href="/static/css/admin.css?v=acceptance-20261012">
   <link rel="stylesheet" href="/static/css/excel-import.css?v=history-layout-1">
   <link rel="stylesheet" href="/static/css/utilities.css?v=company-header-1">
   <link rel="stylesheet" href="/static/css/answer-trace.css?v=trace-layout-2">
@@ -311,6 +311,7 @@
           <div class="wo-field">
             <label class="wo-field-label" for="adminSessionHours">登入有效時數</label>
             <input class="wo-input" id="adminSessionHours" type="number" min="1" max="72" step="1" aria-label="登入有效時數">
+            <small id="adminSessionHoursNote" hidden>由部署設定控制，無法在此變更。</small>
           </div>
           <label class="settings-toggle">
             <input id="adminAllowOperatorReopen" type="checkbox">
@@ -319,14 +320,14 @@
         </div>
         <div class="wo-actions">
           <button class="wo-btn" type="button" data-on-click="saveAdminSettings">💾 儲存設定</button>
-          <button class="wo-btn alt" type="button" data-on-click="loadAdminSettings">🔄 重新載入</button>
+          <button class="wo-btn alt" type="button" data-on-click="loadAdminSettings" data-action-args="[true]">🔄 重新載入</button>
         </div>
         <div class="upload-result" id="adminSettingsResult"></div>
       </div>
 
       <div class="admin-card admin-system-audit">
         <div class="section-label">📋 系統稽核</div>
-        <p class="admin-help">最近 12 筆匯入與設定紀錄，依時間由新到舊排列。</p>
+        <p class="admin-help">最近 12 筆匯入與設定紀錄，顯示實際變更的前後值；啟用紀錄前的設定變更不回填。</p>
         <div id="adminAuditList" class="audit-list"><div class="wo-empty">載入中...</div></div>
       </div>
     </div>
@@ -343,11 +344,11 @@
   <div id="adminWorkOrderContent" class="admin-order-content"></div>
 </dialog>
 
-<script src="/static/js/core/api.js"></script>
-<script src="/static/alarm_app.js?v=password-1"></script>
-<script src="/static/js/modules/audit.js?v=audit-readable-2"></script>
+<script src="/static/js/core/api.js?v=acceptance-20261012"></script>
+<script src="/static/alarm_app.js?v=acceptance-20261012"></script>
+<script src="/static/js/modules/audit.js?v=acceptance-20261012"></script>
 <script src="/static/js/modules/answer_trace.js?v=trace-layout-2"></script>
-<script src="/static/js/pages/admin.js?v=password-1"></script>
+<script src="/static/js/pages/admin.js?v=acceptance-20261012"></script>
 <script src="/static/js/modules/excel-import.js"></script>
 <script src="/static/js/modules/import-history.js?v=history-layout-1"></script>
 <script src="/static/js/modules/password-settings.js?v=1"></script>

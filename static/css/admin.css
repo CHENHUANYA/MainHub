@@ -1725,7 +1725,8 @@ body[data-page="admin"] .admin-user-card .role-user-edit { align-items: start; g
 .admin-settings-layout .company-config-preview:not(:empty) { margin-top: 18px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); font-size: 12px; line-height: 1.7; }
 .admin-settings-layout .company-config-preview:empty { display: none; }
 .admin-settings-layout .admin-system-audit { grid-column: 1 / -1; }
-.admin-system-audit .audit-list { margin-top: 20px; }
+.admin-system-audit .audit-list { margin-top: 20px; max-height: 460px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.admin-system-audit > .admin-help { font-size: 12px; font-weight: 400; }
 .admin-system-audit .audit-event { padding-bottom: 20px; }
 .admin-system-audit .audit-title { font-size: 14px; }
 .admin-system-audit .audit-meta { font-size: 12px; margin: 6px 0; }

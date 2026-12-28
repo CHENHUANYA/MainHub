@@ -90,6 +90,7 @@ class CompanyRouteTests(unittest.IsolatedAsyncioTestCase):
         display = await settings_routes.get_company_config(actor=OPERATOR)
         self.assertEqual("AIR-01", display["machines"][0]["id"])
         self.assertFalse(display["collections"][0]["ready"])
+        self.assertFalse(display["collections"][0]["supports_alarm_lookup"])
         self.assertNotIn("session_hours", display)
         self.assertNotIn("allow_operator_reopen", display)
         self.assertNotIn("parser", display["collections"][0])

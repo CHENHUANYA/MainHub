@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import re
 import time
 from contextvars import ContextVar
@@ -39,6 +40,7 @@ from app_context import (
     classify_alarm,
     error_log,
     get_existing_engine,
+    get_collection_documents,
     is_troubleshooting_query,
     is_safe_path_segment,
     log_query,
@@ -53,14 +55,15 @@ from config_values import env_float
 from services.company_config import collection_config, default_manual, validate_registered_collection
 from observability import runtime_metrics
 from repositories.rag_answers import RagAnswerRepository
-from rag_engine import extract_alarm_codes
+from rag_engine import _is_manual_alarm_match, extract_alarm_codes
+from signed_pickle import load_signed_pickle
 from services.prompt_profiles import prompts_for_collection
 from services.answer_format import (
     INCOMPLETE_ANSWER, complete_document_request, maintenance_format_issues,
     repair_messages, requires_answer_check,
 )
 from services.evidence_guard import missing_identifier_answer, missing_requested_identifiers, mock_evidence_notice
-from storage import ERROR_LOG_PATH, append_jsonl
+from storage import DB_PATH, ERROR_LOG_PATH, append_jsonl
 from services.llm_clients import (
     OllamaClientConfig,
     call_ollama as call_ollama_client,
@@ -68,6 +71,7 @@ from services.llm_clients import (
 )
 from services.chat_streaming import StreamDependencies, stream_chat_events as assemble_stream_chat_events
 from services.chat_completion import CompletionDependencies, complete_non_streaming_chat
+from services.knowledge_visibility import public_retrieval_doc
 from services.ai_usage import (
     AIUsageLimitExceeded,
     ai_usage_guard,
@@ -464,7 +468,7 @@ async def handle_chat(req: ChatRequest, collection_name: str, actor: dict | None
 
     if engine is None or not engine.ready:
         msg = NOT_READY_TEMPLATE.format(name=collection_name)
-        rag_metadata = build_rag_metadata(collection_name, user_query, [])
+        rag_metadata = {**build_rag_metadata(collection_name, user_query, []), "answer_state": "unavailable"}
         response_id = new_answer_id()
         await save_rag_answer_async(
             answer_id=response_id,
@@ -715,6 +719,7 @@ async def retrieve_collection(
             "collection": collection_name,
             "query": clean_query,
             "ready": False,
+            "empty": not (engine.sections if engine is not None else get_collection_documents(collection_name)),
             "tokenizer_version": getattr(engine, "tokenizer_version", "none"),
             "results": [],
             "error": NOT_READY_TEMPLATE.format(name=collection_name),
@@ -735,6 +740,7 @@ async def retrieve_collection(
         )
     if admission_error is not None:
         return admission_error
+    docs = [public_retrieval_doc(doc) for doc in docs]
     citations = retrieval_citations(collection_name, docs)
     results = [
         {**citation, "text": str(doc.get("text") or "")}
@@ -783,6 +789,21 @@ async def get_rag_answer(answer_id: str, actor: dict = Depends(get_actor)):
     return {"status": "ok", "answer": answer}
 
 
+def lookup_indexed_alarm(collection_name: str, code: str) -> dict | None:
+    index_path = os.path.join(DB_PATH, f"bm25_{collection_name}.pkl")
+    sections = load_signed_pickle(index_path).get("sections", [])
+    section = next(
+        (item for item in sections if _is_manual_alarm_match(item, code)),
+        None,
+    )
+    if section is None:
+        return None
+    return {
+        "text": section.get("text", ""),
+        "meta": {key: value for key, value in section.items() if key != "text"},
+    }
+
+
 @router.get(
     "/v1/{collection_name}/lookup",
     responses={200: {"model": LookupResponse}, **API_ERROR_RESPONSES},
@@ -801,14 +822,13 @@ async def lookup_alarm(collection_name: str, code: str, actor: dict = Depends(ge
             content={"found": False, "error": "Invalid alarm code"},
         )
     code_clean = code_match.group(1)
-    engine = get_existing_engine(collection_name)
-    if engine is None or not engine.ready:
+    if not os.path.isfile(os.path.join(DB_PATH, f"bm25_{collection_name}.pkl")):
         return {"found": False, "error": NOT_READY_TEMPLATE.format(name=collection_name)}
 
     start_ts = time.time()
     try:
         result, admission_error = await _run_bounded_retrieval(
-            actor, 64, lambda: engine.lookup_code(code_clean)
+            actor, 64, lambda: lookup_indexed_alarm(collection_name, code_clean),
         )
         if admission_error is not None:
             return admission_error

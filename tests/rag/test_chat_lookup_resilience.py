@@ -207,6 +207,27 @@ def test_stream_completion_survives_query_telemetry_failure(monkeypatch):
     assert save_answer.call_args.kwargs["answer_state"] == "complete"
 
 
+def test_stream_preserves_newline_tokens_after_first_content(monkeypatch):
+    async def source(*_args, **_kwargs):
+        chat_lookup_routes.request_llm_source.set("ollama")
+        for part in ("\nFirst", "\n", "Second"):
+            yield part
+
+    monkeypatch.setattr(chat_lookup_routes, "is_troubleshooting_query", lambda _query: False)
+    monkeypatch.setattr(chat_lookup_routes, "stream_ollama", source)
+    with (
+        patch.object(chat_lookup_routes, "save_rag_answer", return_value=True) as save_answer,
+        patch.object(chat_lookup_routes, "record_query"),
+    ):
+        body = asyncio.run(collect_stream(chat_lookup_routes.stream_chat_events(**stream_kwargs())))
+
+    events = [json.loads(line[5:].strip()) for line in body.splitlines()
+              if line.startswith("data:") and line[5:].strip() != "[DONE]"]
+    content = "".join(event["choices"][0]["delta"].get("content", "") for event in events)
+    assert content == "First\nSecond"
+    assert save_answer.call_args.kwargs["answer"] == content
+
+
 def test_ollama_adapter_sends_bounded_payload(monkeypatch):
     calls = []
 

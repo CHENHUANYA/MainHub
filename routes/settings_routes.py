@@ -4,8 +4,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from audit_history import append_history, field_changes, history_list
 from api_schemas import (
-    API_ERROR_RESPONSES, SystemSettingsEnvelope,
+    API_ERROR_RESPONSES, SystemSettingsEnvelope, SystemSettingsHistoryResponse, OperatorPolicyResponse,
     CompanyDisplayResponse, CompanyPreviewResponse, CompanyApplyResponse,
 )
 from auth import actor_id, get_actor, is_admin
@@ -23,6 +24,7 @@ postgres_settings = PostgresSettingsRepository()
 
 DB_DIR = DB_PATH
 SETTINGS_FILE = os.path.join(DB_DIR, "system_settings.json")
+AUDITED_FIELDS = ("default_manual", "session_hours", "allow_operator_reopen")
 class UpdateSystemSettings(BaseModel):
     default_manual: Optional[str] = None
     session_hours: Optional[int] = None
@@ -48,6 +50,7 @@ def _save_settings(settings: dict, updated_by: str = "", expected_revision: str 
 
 def _settings_response(settings: dict) -> dict:
     response = dict(settings)
+    response.pop("change_history", None)
     override = session_hours_override(os.getenv("SESSION_TTL_HOURS", ""))
     if override is not None:
         response["session_hours"] = override
@@ -67,6 +70,26 @@ async def get_system_settings(actor: dict = Depends(get_actor)):
     if not is_admin(actor):
         return {"status": "error", "message": "Permission denied"}
     return {"status": "ok", "settings": _settings_response(_load_settings())}
+
+
+@router.get("/system-settings/history", responses={200: {"model": SystemSettingsHistoryResponse}, **API_ERROR_RESPONSES})
+async def get_system_settings_history(actor: dict = Depends(get_actor)):
+    if not actor_id(actor):
+        return {"status": "error", "message": "Not authenticated"}
+    if not is_admin(actor):
+        return {"status": "error", "message": "Permission denied"}
+    return {"status": "ok", "entries": list(reversed(history_list(_load_settings(), "change_history")))}
+
+
+@router.get("/system-settings/operator-policy", responses={200: {"model": OperatorPolicyResponse}, **API_ERROR_RESPONSES})
+async def get_operator_policy(actor: dict = Depends(get_actor)):
+    if not actor_id(actor):
+        return {"status": "error", "message": "Not authenticated"}
+    try:
+        enabled = _load_settings().get("allow_operator_reopen") is True
+    except Exception:
+        enabled = False
+    return {"status": "ok", "allow_operator_reopen": enabled}
 
 
 class CompanyImport(BaseModel):
@@ -90,6 +113,7 @@ async def get_company_config(actor: dict = Depends(get_actor)):
         "default_manual": settings["default_manual"],
         "collections": [
             {"id": item.id, "display_name": item.display_name,
+             "supports_alarm_lookup": item.parser == "sinumerik_alarm_v1",
              "ready": bool(engines.get(item.id) and engines[item.id].ready)}
             for item in config.collections
         ],
@@ -128,11 +152,19 @@ async def apply_company_config(req: CompanyImport, actor: dict = Depends(get_act
     settings = _load_settings()
     if req.expected_revision != str(settings.get("revision") or ""):
         return {"status": "error", "message": "System settings changed since preview. Reload and retry."}
+    before = {field: settings.get(field) for field in AUDITED_FIELDS}
     settings.update(
         company_config=req.config.model_dump(), default_manual=req.config.default_collection,
         allow_operator_reopen=req.config.workflow.allow_operator_reopen,
         updated_by=actor_id(actor), updated_at=datetime.now(timezone.utc).isoformat(),
     )
+    changes = field_changes(before, settings, list(AUDITED_FIELDS))
+    if changes:
+        append_history(
+            settings, "change_history", "settings_updated", actor_id(actor),
+            fields=[change["field"] for change in changes], changes=changes,
+        )
+        settings["change_history"][-1]["created_at"] = settings["updated_at"]
     if not postgres_store_enabled():
         settings["revision"] = settings["updated_at"]
     try:
@@ -159,9 +191,10 @@ async def update_system_settings(req: UpdateSystemSettings, actor: dict = Depend
             "message": "session_hours is controlled by SESSION_TTL_HOURS and cannot be changed here",
         }
 
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     settings = _load_settings()
+    before = {field: settings.get(field) for field in AUDITED_FIELDS}
     current_revision = str(settings.get("revision") or "")
     changed = any(
         value is not None
@@ -178,7 +211,15 @@ async def update_system_settings(req: UpdateSystemSettings, actor: dict = Depend
         settings["session_hours"] = min(max(req.session_hours, 1), 72)
     if req.allow_operator_reopen is not None:
         settings["allow_operator_reopen"] = req.allow_operator_reopen
-    updated_at = datetime.now().isoformat()
+    changes = field_changes(before, settings, list(AUDITED_FIELDS))
+    if not changes:
+        return {"status": "ok", "settings": _settings_response(settings), "changed": False}
+    updated_at = datetime.now(timezone.utc).isoformat()
+    append_history(
+        settings, "change_history", "settings_updated", actor_id(actor),
+        fields=[change["field"] for change in changes], changes=changes,
+    )
+    settings["change_history"][-1]["created_at"] = updated_at
     settings["updated_by"] = actor_id(actor)
     settings["updated_at"] = updated_at
     if not postgres_store_enabled():
@@ -188,4 +229,4 @@ async def update_system_settings(req: UpdateSystemSettings, actor: dict = Depend
     except ConcurrentContentUpdateError as exc:
         return {"status": "error", "message": str(exc)}
     settings["revision"] = revision
-    return {"status": "ok", "settings": _settings_response(settings)}
+    return {"status": "ok", "settings": _settings_response(settings), "changed": True}

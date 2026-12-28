@@ -149,6 +149,10 @@ function getMaintenanceOrder(orderId) {
   return findCurrentOrder(orderId);
 }
 
+function maintenanceAlarmLabel(code) {
+  return code && code !== 'SYMPTOM' ? code : '無警報碼';
+}
+
 function workOrderCard(order) {
   const app = maintenanceApp();
   const description = order.description ? order.description.slice(0, 90) : '無描述';
@@ -159,11 +163,12 @@ function workOrderCard(order) {
   }[order.status] || '';
 
   return `<div class="wo-card" data-on-click="openMaintenanceModal" data-action-args="[${app.toJsArg(order.id)}]">
-    <div class="wo-code">#${app.esc(order.id)} | ${app.esc(order.alarm_code || 'SYMPTOM')}</div>
+    <div class="wo-code">#${app.esc(order.id)} | ${app.esc(maintenanceAlarmLabel(order.alarm_code))}</div>
     <div class="wo-desc">${app.esc(description)}</div>
     <div class="wo-meta">
       <span class="wo-badge prio-${app.esc(order.priority || 'medium')}">優先 ${app.esc(MAINTENANCE_PRIORITY_LABELS[order.priority] || order.priority || '中')}</span>
       <span class="wo-badge status-pill-sm">${app.esc(MAINTENANCE_STATUS_LABELS[order.status] || order.status || '待處理')}</span>
+      ${['completed', 'verified'].includes(order.status) ? `<span class="wo-badge">完成 ${app.esc(formatMaintenanceTime(order.completed_at || order.updated_at))}</span>` : ''}
       <span class="wo-badge">機台 ${app.esc(order.machine_id || 'N/A')}</span>
       ${order.issue_id ? `<span class="wo-badge">問題 ${app.esc(order.issue_id)}</span>` : ''}
       ${order.kb_review_status && order.kb_review_status !== 'not_ready'
@@ -179,7 +184,7 @@ function archiveOrderCard(order) {
   const description = order.description ? order.description.slice(0, 120) : '無描述';
   return `<div class="archive-order-card">
     <div class="archive-order-main">
-      <div class="wo-code">#${app.esc(order.id)} | ${app.esc(order.alarm_code || 'SYMPTOM')}</div>
+      <div class="wo-code">#${app.esc(order.id)} | ${app.esc(maintenanceAlarmLabel(order.alarm_code))}</div>
       <div class="wo-desc">${app.esc(description)}</div>
       <div class="wo-meta">
         <span class="wo-badge status-pill-sm">${app.esc(MAINTENANCE_STATUS_LABELS[order.status] || order.status || '已完成')}</span>
@@ -192,28 +197,37 @@ function archiveOrderCard(order) {
   </div>`;
 }
 
-function renderArchiveOrders() {
+function renderArchiveOrders(orders) {
   const app = maintenanceApp();
   const board = app?.$('maintenanceWorkBoard');
   if (!app || !board) return;
 
   const archives = app.getState('maintenanceArchiveFiles') || [];
   const archivedOrders = app.getState('maintenanceArchivedOrders') || [];
+  const verifiedOrders = (orders || []).filter((order) => order.status === 'verified');
   delete board.dataset.columnCount;
 
-  if (!archivedOrders.length) {
+  if (!verifiedOrders.length && !archivedOrders.length) {
     board.innerHTML = `<div class="maintenance-empty-state">
-      <div class="maintenance-empty-title">目前沒有封存工單</div>
-      <div class="maintenance-empty-text">已驗證或已完成的舊工單封存後，會顯示在這裡。</div>
+      <div class="maintenance-empty-title">目前沒有已驗證或封存工單</div>
+      <div class="maintenance-empty-text">自己負責的已驗證工單及已封存的舊工單會顯示在這裡。</div>
     </div>`;
     return;
   }
 
   const latestArchive = archives[0];
   board.innerHTML = `<div class="maintenance-archive-view">
-    <div class="archive-summary">
+    ${verifiedOrders.length ? `<div class="archive-summary">
       <div>
-        <div class="archive-kicker">Archive summary</div>
+        <div class="archive-kicker">已驗證工單</div>
+        <div class="archive-title">${verifiedOrders.length} 筆已驗證工單</div>
+        <div class="archive-sub">自己負責的工單可開啟檢視，維修內容不可修改。</div>
+      </div>
+    </div>
+    <div class="archive-order-list">${verifiedOrders.map(workOrderCard).join('')}</div>` : ''}
+    ${archivedOrders.length ? `<div class="archive-summary">
+      <div>
+        <div class="archive-kicker">封存工單</div>
         <div class="archive-title">${archivedOrders.length} 筆封存工單</div>
         <div class="archive-sub">來源：alarm_db/archive${latestArchive ? `，最近檔案 ${app.esc(latestArchive.file)}` : ''}</div>
       </div>
@@ -221,7 +235,7 @@ function renderArchiveOrders() {
         ${archives.map((archive) => `<span class="wo-badge">${app.esc(archive.file)} · ${archive.count}</span>`).join('')}
       </div>
     </div>
-    <div class="archive-order-list">${archivedOrders.map(archiveOrderCard).join('')}</div>
+    <div class="archive-order-list">${archivedOrders.map(archiveOrderCard).join('')}</div>` : ''}
   </div>`;
 }
 
@@ -231,7 +245,7 @@ function renderWorkOrders(orders) {
   if (!app || !board) return;
 
   if (currentWorkFilters().view === 'verified') {
-    renderArchiveOrders();
+    renderArchiveOrders(orders);
     return;
   }
 
@@ -241,8 +255,14 @@ function renderWorkOrders(orders) {
     : currentMaintenanceColumns();
   board.dataset.columnCount = String(columns.length);
   board.innerHTML = columns.map((column) => {
-    const items = column.key === 'knowledge_revision' ? revisionOrders
+    let items = column.key === 'knowledge_revision' ? revisionOrders
       : orders.filter((order) => order.status === column.key && !isMaintenanceKnowledgeRevision(order));
+    if (column.key === 'completed') {
+      items = items.sort((left, right) =>
+        String(right.completed_at || right.updated_at || right.created_at || '').localeCompare(
+          String(left.completed_at || left.updated_at || left.created_at || ''),
+        ) || String(right.id || '').localeCompare(String(left.id || ''))).slice(0, 3);
+    }
     const cards = items.length ? items.map(workOrderCard).join('') : '<div class="maintenance-column-empty">無工單</div>';
     return `<div class="wo-col">
       <div class="wo-col-head">
@@ -250,6 +270,7 @@ function renderWorkOrders(orders) {
         <span class="wo-col-count">${items.length}</span>
       </div>
       ${cards}
+      ${column.key === 'completed' ? '<div class="wo-note">僅顯示最近 3 張；其他請至「已解決日曆」查看。</div>' : ''}
     </div>`;
   }).join('');
 }
@@ -269,7 +290,7 @@ function renderMaintenanceIssues(issues) {
       ? `<span class="wo-badge">工單 #${app.esc(issue.work_order_id)}</span>`
       : `<button class="wo-btn alt" data-on-click="createWorkOrderFromIssue" data-action-args="[${app.toJsArg(issue.issue_id)}]">建立工單</button>`;
     return `<div class="wo-card u-cursor-default">
-      <div class="wo-code">${app.esc(issue.issue_id)} ${issue.alarm_code ? `| Alarm ${app.esc(issue.alarm_code)}` : ''}</div>
+      <div class="wo-code">${app.esc(issue.issue_id)} ${issue.alarm_code ? `| ${issue.alarm_code === 'SYMPTOM' ? '無警報碼' : `警報代碼 ${app.esc(issue.alarm_code)}`}` : ''}</div>
       <div class="wo-desc">${app.esc(issue.description || '')}</div>
       <div class="wo-meta">
         <span class="wo-badge">機台 ${app.esc(issue.machine_id || 'N/A')}</span>
@@ -320,11 +341,13 @@ async function loadMaintenanceData() {
       (order) => order.llm_correctness || order.llm_coverage,
     ).length;
     updateMaintenanceStats(openIssues, orders, { technician_feedback: technicianFeedback });
+    return true;
   } catch (error) {
     const list = app.$('maintenanceIssueList');
     if (list) {
       list.innerHTML = `<div class="wo-empty">${app.esc(app.formatError(error, '載入維修資料失敗'))}</div>`;
     }
+    return false;
   }
 }
 
@@ -385,14 +408,13 @@ async function completeWorkOrder(orderId) {
   if (!app || !order) return;
   openMaintenanceModal(orderId);
   app.$('mtEditStatus').value = 'completed';
-  app.$('mtEditCompletedBy').value = app.$('mtEditCompletedBy').value.trim() || currentMaintenanceUser();
   app.$('mtEditResolution').focus();
 }
 
 function maintenanceResolvedItem(order) {
   return {
     id: order.id,
-    title: `#${order.id} | ${order.alarm_code || 'SYMPTOM'}`,
+    title: `#${order.id} | ${maintenanceAlarmLabel(order.alarm_code)}`,
     description: order.resolution || order.description || '',
     status: order.status,
     machine: order.machine_id || 'N/A',
@@ -474,7 +496,7 @@ function renderMaintenanceIssueContext(order) {
     box.innerHTML = `<div class="maintenance-context-title">問題脈絡</div>
       <div class="maintenance-context-grid">
         <div><span>來源</span><b>${app.esc(window.AlarmAudit.sourceLabel(order.source || 'manual'))}</b></div>
-        <div><span>警報代碼</span><b>${app.esc(order.alarm_code || '症狀描述')}</b></div>
+        <div><span>警報代碼</span><b>${app.esc(maintenanceAlarmLabel(order.alarm_code))}</b></div>
       </div>`;
     return;
   }
@@ -512,11 +534,13 @@ function renderMaintenanceTimeline(order) {
         ? `${window.AlarmAudit.statusLabel(event.from_status)} → ${window.AlarmAudit.statusLabel(event.to_status)}`
         : '';
       const changes = window.AlarmAudit?.renderChanges(app, event) || '';
+      const source = window.AlarmAudit.sourceLabel(event.audit_source);
+      const action = window.AlarmAudit.actionLabel(event.action, event.audit_source);
       return `<div class="audit-event">
         <div class="audit-dot"></div>
         <div class="audit-body">
-          <div class="audit-title">${app.esc(window.AlarmAudit.sourceLabel(event.audit_source))} · ${app.esc(window.AlarmAudit.actionLabel(event.action, event.audit_source))} ${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
-          <div class="audit-meta">${app.esc(event.user_id || '系統')} · ${app.esc(formatMaintenanceTime(event.created_at))}</div>
+          <div class="audit-title">${app.esc(source)} · ${app.esc(action)} ${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
+          <div class="audit-meta">${app.esc(event.user_id === 'system' ? '系統' : (event.user_id || '系統'))} · ${app.esc(formatMaintenanceTime(event.created_at))}</div>
           ${changes}
         </div>
       </div>`;
@@ -541,13 +565,18 @@ function openMaintenanceModal(orderId) {
   if (!app || !order) return;
 
   const revision = isMaintenanceKnowledgeRevision(order);
+  const readOnly = ['completed', 'verified'].includes(order.status) && !revision;
   ['mtEditStatus', 'mtEditPriority', 'mtEditAssignee', 'mtEditMachine', 'mtEditDesc',
-    'mtEditFailureCategory', 'mtEditLlmCorrectness', 'mtEditLlmCoverage', 'mtEditLlmMissingInfo'].forEach(id => {
-    app.$(id).disabled = revision;
+    'mtEditResolution', 'mtEditNotes', 'mtEditRootCause', 'mtEditFailureCategory',
+    'mtEditLlmCorrectness', 'mtEditLlmCoverage', 'mtEditRepairAction', 'mtEditLlmMissingInfo'].forEach(id => {
+    const field = app.$(id);
+    field.disabled = (revision && !['mtEditResolution', 'mtEditNotes', 'mtEditRootCause', 'mtEditRepairAction'].includes(id))
+      || (readOnly && field.tagName === 'SELECT');
+    field.readOnly = readOnly && field.tagName !== 'SELECT';
   });
   app.$('mtSaveOrder').textContent = revision ? '補充並重新送審' : '儲存';
-  app.$('mtDeleteOrder').classList.toggle('u-hidden', revision);
-  app.$('mtSaveResult').textContent = '';
+  app.$('mtSaveOrder').classList.toggle('u-hidden', readOnly);
+  app.$('mtDeleteOrder').classList.toggle('u-hidden', revision || readOnly);
 
   app.setState('maintenanceCurrentOrderId', orderId);
   app.$('mtModalTitle').textContent = `工單 #${order.id}`;
@@ -557,9 +586,10 @@ function openMaintenanceModal(orderId) {
   app.$('mtEditAssignee').value = order.assigned_to || currentMaintenanceUser();
   app.$('mtEditMachine').value = order.machine_id || '';
   app.$('mtEditDesc').value = order.description || '';
+  app.$('mtSaveResult').textContent = '';
   app.$('mtEditRagSuggestion').value = order.rag_suggestion || '無參考建議';
   app.$('mtEditResolution').value = order.resolution || '';
-  app.$('mtEditNotes').value = order.notes || '';
+  app.$('mtEditNotes').value = window.AlarmAudit?.displayNote(order.notes) || order.notes || '';
   app.$('mtEditAcceptedBy').value = order.accepted_by || '';
   app.$('mtEditCompletedBy').value = order.completed_by || '';
   app.$('mtEditRootCause').value = order.root_cause || '';
@@ -574,7 +604,10 @@ function openMaintenanceModal(orderId) {
     reviewBox.classList.toggle('u-hidden', reviewStatus === 'not_ready');
     reviewBox.textContent = `${MAINTENANCE_KB_REVIEW_LABELS[reviewStatus] || reviewStatus}` +
       `${order.kb_review_note ? `：${order.kb_review_note}` : ''}` +
-      (revision ? '（補充根本原因、實際維修動作、處理結果或備註後，按「補充並重新送審」。）' : '');
+      (revision ? '（補充根本原因、實際維修動作、處理結果或備註後，按「補充並重新送審」。）' : '') +
+      (readOnly ? (order.status === 'verified'
+        ? '；工單已驗證，維修內容僅供檢視。'
+        : '；工單已完成，等待 Operator 或 Supervisor 驗證，維修內容僅供檢視。') : '');
   }
   renderMaintenanceIssueContext(order);
   renderMaintenanceTimeline(order);
@@ -587,6 +620,12 @@ function closeMaintenanceModal() {
   if (!app || app.getState('maintenanceSaving')) return;
   app.$('maintenanceModal').classList.remove('show');
   app.setState('maintenanceCurrentOrderId', null);
+}
+
+function keepMaintenanceModalOpenOnEscape(event) {
+  if (event.key !== 'Escape' || !maintenanceApp()?.$('maintenanceModal')?.classList.contains('show')) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
 }
 
 async function saveMaintenanceWorkOrder() {
@@ -605,14 +644,17 @@ async function saveMaintenanceWorkOrder() {
     machine_id: app.$('mtEditMachine').value.trim(),
     description: app.$('mtEditDesc').value.trim(),
     resolution: app.$('mtEditResolution').value.trim(),
-    notes: app.$('mtEditNotes').value.trim(),
+    // Keep the original stored note when its translated display was not edited.
+    notes: app.$('mtEditNotes').value.trim() ===
+      (window.AlarmAudit?.displayNote(order?.notes) || order?.notes || '').trim()
+      ? (order?.notes || '').trim() : app.$('mtEditNotes').value.trim(),
     root_cause: app.$('mtEditRootCause').value.trim(),
     repair_action: app.$('mtEditRepairAction').value.trim(),
     failure_category: app.$('mtEditFailureCategory').value.trim(),
     llm_correctness: app.$('mtEditLlmCorrectness').value,
     llm_coverage: app.$('mtEditLlmCoverage').value,
     llm_missing_info: app.$('mtEditLlmMissingInfo').value.trim(),
-    llm_expected_fix: app.$('mtEditResolution').value.trim(),
+    ...(order?.rag_answer_id ? {} : { llm_expected_fix: '' }),
     llm_answer_used: Boolean(app.$('mtEditLlmCorrectness').value || app.$('mtEditLlmCoverage').value),
     ...(order?.version === undefined ? {} : { version: order.version }),
   };
@@ -655,10 +697,10 @@ async function saveMaintenanceWorkOrder() {
         : `工單 #${orderId} 已儲存。`;
       notice.classList.remove('u-hidden');
     }
-    await loadMaintenanceData();
-    if (notice) {
-      notice.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      notice.focus({ preventScroll: true });
+    notice?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    notice?.focus?.({ preventScroll: true });
+    if (!await loadMaintenanceData()) {
+      if (notice) notice.textContent += ' 清單重新載入失敗，請按 F5 重新整理頁面。';
     }
   } catch (error) {
     errorBox.textContent = app.formatError(error, '儲存工單失敗');
@@ -714,9 +756,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     doSearch(code, manual || app.getState('lookupManual'));
   }
 
-  app.$('maintenanceModal')?.addEventListener('click', (event) => {
-    if (event.target === app.$('maintenanceModal')) closeMaintenanceModal();
-  });
+  document.addEventListener('keydown', keepMaintenanceModalOpenOnEscape, true);
 
   ['mtIssueFilter', 'mtWorkView', 'mtPriorityFilter', 'mtWorkFilter'].forEach((id) => {
     app.$(id)?.addEventListener('input', rerenderMaintenanceData);

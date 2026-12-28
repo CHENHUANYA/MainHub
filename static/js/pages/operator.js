@@ -2,6 +2,18 @@ function operatorApp() {
   return window.AlarmApp || null;
 }
 
+function operatorAssignedLine() {
+  const user = operatorApp()?.currentUser?.();
+  if (user?.role !== 'operator') return '';
+  const scope = Array.isArray(user.line_scope)
+    ? user.line_scope.map((line) => typeof line === 'string' ? line.trim() : '')
+      .filter((line) => line && line !== '*')
+    : [];
+  if (scope.length === 1 && !user.line_scope.includes('*')) return scope[0];
+  const selected = operatorApp()?.$('issueLine')?.value.trim() || '';
+  return user.line_scope?.includes('*') || scope.includes(selected) ? selected : '';
+}
+
 const ISSUE_STATUS_LABELS = {
   open: '未處理',
   assigned: '已指派',
@@ -61,9 +73,17 @@ function fullSuggestionText(value) {
 
 function setIssueResult(message, isError = false) {
   const app = operatorApp();
-  const result = app?.$('issueResult');
+  const modalOpen = app?.$('operatorIssueModal')?.classList.contains('show');
+  const result = app?.$(modalOpen ? 'operatorModalResult' : 'issueResult');
   if (!app || !result) return;
   app.setResultMessage(result, `upload-result show${isError ? ' error' : ''}`, message);
+}
+
+function clearIssueResult() {
+  const result = operatorApp()?.$('issueResult');
+  if (!result) return;
+  result.className = 'upload-result';
+  result.textContent = '';
 }
 
 function setOperatorSuggestion(content, isError = false, asHtml = false) {
@@ -76,6 +96,13 @@ function setOperatorSuggestion(content, isError = false, asHtml = false) {
   } else {
     box.textContent = content;
   }
+}
+
+function setOperatorLookupStatus(message) {
+  const box = operatorApp()?.$('operatorSuggestionBox');
+  if (!box) return;
+  box.className = 'wo-empty';
+  box.textContent = message;
 }
 
 function findManualField(text, label) {
@@ -118,7 +145,7 @@ function renderLookupSuggestion(lookup) {
   return `<div class="suggestion-card">
     <div class="suggestion-head">
       <div>
-        <div class="suggestion-kicker">Alarm ${app.esc(lookup.code || '')}</div>
+        <div class="suggestion-kicker">${lookup.kind === 'document' ? '資料查詢' : 'Alarm'} ${app.esc(lookup.code || '')}</div>
         <div class="suggestion-title">${app.esc(lookup.title || '手冊命中')}</div>
       </div>
       <div class="suggestion-page">P.${app.esc(lookup.page || '-')}</div>
@@ -130,110 +157,97 @@ function renderLookupSuggestion(lookup) {
   </div>`;
 }
 
-function renderChatSuggestion(content) {
-  const app = operatorApp();
-  const clean = String(content || '')
-    .replace(/<!--\s*(?:PAGE|TITLE|CODE):[^>]+-->/g, '')
-    .replace(/\*\*/g, '')
-    .trim();
-  const lines = clean.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-  const title = lines.shift() || 'LLM 建議';
-  const body = lines.length ? lines.join('\n') : clean;
-
-  return `<div class="suggestion-card">
-    <div class="suggestion-head">
-      <div>
-        <div class="suggestion-kicker">LLM Suggestion</div>
-        <div class="suggestion-title">${app.esc(title)}</div>
-      </div>
-    </div>
-    ${renderSuggestionSection('排除方向', body, 'primary')}
-  </div>`;
-}
-
 function getOperatorQuestion() {
   const app = operatorApp();
   const code = app.$('issueAlarmCode').value.trim();
-  const description = app.$('issueDescription').value.trim();
-  return code && description ? `Alarm ${code}: ${description}` : code || description;
+  return code ? `Alarm ${code}` : '';
+}
+
+function operatorUsesAlarmLookup() {
+  const app = operatorApp();
+  const manual = app?.$('issueManual')?.value;
+  const collection = app?.getState('companyConfig')?.collections?.find(item => item.id === manual);
+  return collection?.supports_alarm_lookup !== false;
+}
+
+function resetOperatorLookup() {
+  const app = operatorApp();
+  if (!app) return;
+  const code = app.$('issueAlarmCode').value.trim();
+  const validCode = operatorUsesAlarmLookup() ? /^\d{1,12}$/.test(code) : Boolean(code);
+  app.$('lookupAlarmButton').disabled = !validCode;
+  app.setState('operatorLastQuestion', '');
+  app.setState('operatorLastSuggestion', '');
+  app.setState('operatorLastAnswerId', '');
+  setOperatorLookupStatus('尚無查詢結果');
+}
+
+function resetOperatorFormAndRefresh() {
+  const app = operatorApp();
+  if (!app) return;
+  app.$('issueMachine').value = '';
+  app.$('issueAlarmCode').value = '';
+  app.$('issueManual').value = app.getState('defaultManual');
+  app.$('issueSeverity').value = 'medium';
+  app.$('issueDescription').value = '';
+  resetOperatorLookup();
+  clearIssueResult();
+  return loadOperatorIssues();
 }
 
 async function lookupOperatorSuggestion() {
   const app = operatorApp();
   if (!app) return;
 
+  clearIssueResult();
+
   const manual = app.$('issueManual').value;
-  const question = getOperatorQuestion();
-  if (!question) {
-    setOperatorSuggestion('請先輸入警報代碼或問題描述。', true);
+  const alarmCode = app.$('issueAlarmCode').value.trim();
+  const exactAlarm = operatorUsesAlarmLookup();
+  if (!alarmCode || (exactAlarm && !/^\d{1,12}$/.test(alarmCode))) {
+    setOperatorSuggestion(exactAlarm ? '請輸入 1～12 位數字警報代碼後再查詢。' : '請輸入警報代碼後再查詢。', true);
     return;
   }
 
-  setOperatorSuggestion('查詢中...');
-  app.setState('operatorLastQuestion', question);
+  setOperatorLookupStatus('查詢中…');
+  app.setState('operatorLastQuestion', getOperatorQuestion());
   app.setState('operatorLastSuggestion', '');
   app.setState('operatorLastAnswerId', '');
-  app.$('operatorSuggestionFeedback').classList.add('u-hidden');
 
   try {
-    const alarmCode = app.$('issueAlarmCode').value.trim();
-    if (/^\d{2,6}$/.test(alarmCode)) {
-      const lookup = await app.apiJson(`/v1/${encodeURIComponent(manual)}/lookup?code=${encodeURIComponent(alarmCode)}`);
-      if (lookup.found) {
-        const suggestion = [`Alarm ${lookup.code}`, lookup.title || '', lookup.text || ''].filter(Boolean).join('\n\n');
-        app.setState('operatorLastSuggestion', suggestion);
-        setOperatorSuggestion(renderLookupSuggestion(lookup), false, true);
-        app.$('operatorSuggestionFeedback').classList.remove('u-hidden');
-        return;
+    let lookup;
+    if (exactAlarm) {
+      lookup = await app.apiJson(`/v1/${encodeURIComponent(manual)}/lookup?code=${encodeURIComponent(alarmCode)}`);
+    } else {
+      const retrieved = await app.apiJson(`/v1/${encodeURIComponent(manual)}/retrieve?query=${encodeURIComponent(alarmCode)}&top_k=5`);
+      if (retrieved.ready === false && retrieved.empty !== true) {
+        throw new Error(retrieved.error || '檢索服務尚未就緒');
       }
-      if (!app.$('issueDescription').value.trim()) {
-        setOperatorSuggestion(`找不到 Alarm ${alarmCode}。請補充現場症狀後再查詢 RAG 建議。`, true);
-        return;
-      }
+      const results = retrieved.results || [];
+      lookup = {
+        kind: 'document', found: results.length > 0, code: alarmCode, title: '相關維修資料',
+        text: results.map(result => [
+          `來源：${result.title || result.doc_id || manual}${result.page ? `，P.${result.page}` : ''}`,
+          result.text || '',
+        ].join('\n')).join('\n\n'),
+        error: retrieved.empty === true ? '此手冊尚無可查詢資料' : '沒有找到相關資料。請確認手冊與警報代碼。',
+      };
     }
-
-    const data = await app.apiJson(`/v1/${encodeURIComponent(manual)}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messages: [{ role: 'user', content: question }],
-        stream: false,
-        temperature: 0.1,
-        max_tokens: 700,
-      }),
-    });
-    const suggestion = data?.choices?.[0]?.message?.content || '';
-    if (!suggestion) throw new Error('LLM 沒有回傳內容');
+    if (app.$('issueManual').value !== manual || app.$('issueAlarmCode').value.trim() !== alarmCode) return;
+    if (!lookup.found) {
+      const message = String(lookup.error || '');
+      setOperatorSuggestion(
+        message || `找不到 Alarm ${alarmCode}。請確認手冊與警報代碼。`,
+        true,
+      );
+      return;
+    }
+    const suggestion = [`Alarm ${lookup.code}`, lookup.title || '', lookup.text || ''].filter(Boolean).join('\n\n');
     app.setState('operatorLastSuggestion', suggestion);
-    app.setState('operatorLastAnswerId', data?.rag?.answer_id || data?.id || '');
-    setOperatorSuggestion(renderChatSuggestion(suggestion), false, true);
-    app.$('operatorSuggestionFeedback').classList.remove('u-hidden');
+    setOperatorSuggestion(renderLookupSuggestion(lookup), false, true);
   } catch (error) {
+    if (app.$('issueManual').value !== manual || app.$('issueAlarmCode').value.trim() !== alarmCode) return;
     setOperatorSuggestion(app.formatError(error, '查詢建議失敗'), true);
-  }
-}
-
-async function sendOperatorSuggestionFeedback(type) {
-  const app = operatorApp();
-  if (!app) return;
-
-  try {
-    await app.apiJson('/feedback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: app.getState('operatorLastQuestion') || getOperatorQuestion(),
-        collection: app.$('issueManual').value,
-        feedback: type,
-        answer_id: app.getState('operatorLastAnswerId') || '',
-        alarm_code: app.$('issueAlarmCode').value.trim(),
-        user_id: app.currentUserId?.() || '',
-        role: app.currentUserRole?.() || 'operator',
-      }),
-    });
-    setIssueResult(type === 'good' ? '已記錄：建議有幫助。' : '已記錄：建議需改善。');
-  } catch (error) {
-    setIssueResult(app.formatError(error, '記錄回饋失敗'), true);
   }
 }
 
@@ -243,7 +257,7 @@ function readOperatorPayload(createWorkOrder) {
     source: 'operator',
     manual: app.$('issueManual').value,
     machine_id: app.$('issueMachine').value.trim(),
-    line_id: app.$('issueLine').value.trim(),
+    line_id: operatorAssignedLine(),
     alarm_code: app.$('issueAlarmCode').value.trim(),
     description: app.$('issueDescription').value.trim(),
     severity: app.$('issueSeverity').value,
@@ -369,7 +383,7 @@ function renderOperatorIssues(issues, stats) {
   app.$('issueOpenCount').textContent = String(stats?.unresolved ?? visible.length);
   app.$('issueTodayCount').textContent = String(visible.filter((issue) => String(issue.created_at || '').startsWith(today)).length);
   app.$('issueWorkOrderCount').textContent = String(visible.filter((issue) => issue.work_order_id).length);
-  app.$('issueLineLabel').textContent = app.$('issueLine').value.trim() || 'ALL';
+  app.$('issueLineLabel').textContent = operatorAssignedLine() || '未設定';
   app.$('operatorUserLabel').textContent = `${app.currentUserId?.() || 'operator'} (${app.currentUserRole?.() || ''})`;
 
   if (!visible.length) {
@@ -383,7 +397,7 @@ function renderOperatorIssues(issues, stats) {
   }, { intake: [], maintenance: [], confirm: [] });
   list.innerHTML = `<div class="operator-issue-groups">
     ${renderOperatorIssueGroup('待通知維修', grouped.intake)}
-    ${renderOperatorIssueGroup('維修處理中', grouped.maintenance)}
+    ${renderOperatorIssueGroup('已通知維修／處理中', grouped.maintenance)}
     ${renderOperatorIssueGroup('等待確認', grouped.confirm)}
   </div>`;
 }
@@ -408,6 +422,7 @@ async function createOperatorIssue(createWorkOrder) {
 
     app.$('issueAlarmCode').value = '';
     app.$('issueDescription').value = '';
+    resetOperatorLookup();
     const suffix = data.work_order ? `，並建立工單 #${data.work_order.id}` : '';
     setIssueResult(`已建立問題 ${data.issue.issue_id}${suffix}`);
     setOperatorIssue(data.issue);
@@ -424,8 +439,8 @@ function renderOperatorNotes(issue) {
   if (!notes.length) return '<div class="wo-empty">尚無補充說明</div>';
 
   return notes.map((note) => `<div class="operator-note-item">
-    <div class="operator-note-meta">${app.esc(note.created_by || 'operator')} · ${app.esc(formatOperatorTime(note.created_at))}</div>
-    <div class="operator-note-text">${app.esc(window.AlarmAudit.displayNote(note.note))}</div>
+    <div class="operator-note-meta">${app.esc(note.created_by || '操作員')} · ${app.esc(formatOperatorTime(note.created_at))}</div>
+    <div class="operator-note-text">${app.esc(window.AlarmAudit?.displayNote(note.note) || '')}</div>
   </div>`).join('');
 }
 
@@ -440,11 +455,12 @@ function renderOperatorIssueHistory(issue) {
       ? `${window.AlarmAudit.statusLabel(event.from_status)} → ${window.AlarmAudit.statusLabel(event.to_status)}`
       : '';
     const changes = window.AlarmAudit?.renderChanges(app, event) || '';
+    const action = window.AlarmAudit.actionLabel(event.action, 'issue');
     return `<div class="audit-event">
       <div class="audit-dot"></div>
       <div class="audit-body">
-        <div class="audit-title">${app.esc(window.AlarmAudit.actionLabel(event.action, 'issue'))} ${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
-        <div class="audit-meta">${app.esc(event.user_id || '系統')} · ${app.esc(formatOperatorTime(event.created_at))}</div>
+        <div class="audit-title">${app.esc(action)} ${statusText ? `<span>${app.esc(statusText)}</span>` : ''}</div>
+        <div class="audit-meta">${app.esc(event.user_id === 'system' ? '系統' : (event.user_id || '系統'))} · ${app.esc(formatOperatorTime(event.created_at))}</div>
         ${changes}
       </div>
     </div>`;
@@ -492,7 +508,7 @@ function renderOperatorIssueFields(issue, isEditing) {
       <div class="operator-detail-text">${app.esc(original)}</div>
     </div>
     ${issue.rag_suggestion ? `<div class="operator-detail-block">
-      <div class="operator-detail-label">初步建議</div>
+      <div class="operator-detail-label">查詢結果</div>
       <div class="operator-detail-text compact">${app.esc(compactText(issue.rag_suggestion))}</div>
     </div>` : ''}
     ${issue.resolution_summary ? `<div class="operator-detail-block">
@@ -525,7 +541,8 @@ function renderOperatorIssueActions(issue, isEditing) {
     canEscalateOperatorIssue(issue) ? `<button class="wo-btn alt" data-on-click="escalateOperatorIssue" data-action-args="[${app.toJsArg(issue.issue_id)}]">通知維修</button>` : '',
     canAddOperatorNote(issue) ? `<button class="wo-btn alt" data-on-click="addOperatorIssueNote" data-action-args="[${app.toJsArg(issue.issue_id)}]">新增補充</button>` : '',
     issue.status === 'completed' ? `<button class="wo-btn" data-on-click="verifyOperatorIssue" data-action-args="[${app.toJsArg(issue.issue_id)}]">確認已解決</button>` : '',
-    issue.status === 'completed' ? `<button class="wo-btn alt" data-on-click="reopenOperatorIssue" data-action-args="[${app.toJsArg(issue.issue_id)}]">重新開啟</button>` : '',
+    issue.status === 'completed' && app.getState('operatorAllowReopen') === true
+      ? `<button class="wo-btn alt" data-on-click="reopenOperatorIssue" data-action-args="[${app.toJsArg(issue.issue_id)}]">重新開啟</button>` : '',
   ].filter(Boolean).join('');
 }
 
@@ -544,6 +561,7 @@ function openOperatorIssueModal(issueId, mode = 'view') {
       <div class="operator-detail-label">補充說明</div>
       <div id="operatorNotesList">${renderOperatorNotes(issue)}</div>
       ${canAddOperatorNote(issue) && !isEditing ? '<textarea class="wo-text operator-note-input" id="operatorNoteInput" placeholder="補充現場狀況、復現步驟或重新開啟原因"></textarea>' : ''}
+      <div class="upload-result" id="operatorModalResult" role="alert" aria-live="assertive"></div>
     </div>
     <div class="operator-detail-block">
       <div class="operator-detail-label">處理時間線</div>
@@ -576,13 +594,13 @@ async function patchOperatorIssue(issueId, payload, successMessage) {
     if (data.status !== 'ok') throw new Error(data.message || '更新問題失敗');
     setOperatorIssue(data.issue);
     if (data.work_order) setOperatorWorkOrder(data.work_order);
-    setIssueResult(successMessage);
     await loadOperatorIssues();
     if (['verified', 'cancelled'].includes(data.issue.status)) {
       closeOperatorIssueModal();
     } else {
       openOperatorIssueModal(issueId);
     }
+    setIssueResult(successMessage);
     return data.issue;
   } catch (error) {
     setIssueResult(app.formatError(error, '更新問題失敗'), true);
@@ -620,7 +638,7 @@ async function addOperatorIssueNote(issueId) {
 }
 
 async function verifyOperatorIssue(issueId) {
-  await patchOperatorIssue(issueId, { status: 'verified', operator_note: 'Operator confirmed resolved.' }, `已確認 ${issueId} 解決`);
+  await patchOperatorIssue(issueId, { status: 'verified' }, `已確認 ${issueId} 解決`);
 }
 
 async function reopenOperatorIssue(issueId) {
@@ -644,9 +662,9 @@ async function escalateOperatorIssue(issueId) {
     setOperatorIssue(data.issue);
     if (data.work_order) setOperatorWorkOrder(data.work_order);
     const suffix = data.created ? `，建立工單 #${data.work_order.id}` : `，已連結工單 #${data.work_order_id}`;
-    setIssueResult(`已通知維修 ${issueId}${suffix}`);
     await loadOperatorIssues();
     openOperatorIssueModal(issueId);
+    setIssueResult(`已通知維修 ${issueId}${suffix}`);
   } catch (error) {
     setIssueResult(app.formatError(error, '通知維修失敗'), true);
   }
@@ -727,16 +745,18 @@ async function loadOperatorIssues() {
   const app = operatorApp();
   if (!app) return;
 
-  const line = app.$('issueLine')?.value.trim();
+  const line = operatorAssignedLine();
   const query = new URLSearchParams();
   if (line) query.set('line_id', line);
 
   try {
-    const [list, stats, ordersData] = await Promise.all([
+    const [list, stats, ordersData, policy] = await Promise.all([
       app.apiPaged(`/issues/page?${query.toString()}`, 'issues'),
       app.apiJson('/issues/stats'),
       app.apiPaged('/work-orders/page', 'orders'),
+      app.apiJson('/system-settings/operator-policy').catch(() => ({ allow_operator_reopen: false })),
     ]);
+    app.setState('operatorAllowReopen', policy.allow_operator_reopen === true);
     const ordersById = (ordersData.orders || []).reduce((acc, order) => {
       acc[order.id] = order;
       return acc;
@@ -758,15 +778,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   const app = operatorApp();
   if (!app) return;
 
-  app.$('issueLine')?.addEventListener('change', loadOperatorIssues);
   app.$('issueUser')?.addEventListener('change', loadOperatorIssues);
   if (app.$('issueUser')) {
     app.$('issueUser').value = app.currentUserId?.() || '';
     app.$('issueUser').disabled = true;
   }
-  if (app.currentUser?.()?.role !== 'operator' && app.$('issueLine')) {
-    app.$('issueLine').value = '';
+  if (app.$('issueLine')) app.$('issueLine').value = operatorAssignedLine();
+  if (app.$('issueLine')) {
+    const scope = app.currentUser?.()?.line_scope || [];
+    app.$('issueLine').disabled = scope.length === 1 && scope[0] !== '*';
+    app.$('issueLine').addEventListener('change', loadOperatorIssues);
   }
+  if (app.$('issueLineLabel')) app.$('issueLineLabel').textContent = operatorAssignedLine() || '未設定';
+  app.$('issueAlarmCode')?.addEventListener('input', resetOperatorLookup);
+  app.$('issueManual')?.addEventListener('change', resetOperatorLookup);
+  app.$('issueMachine')?.addEventListener('change', resetOperatorLookup);
+  resetOperatorLookup();
   bindOperatorIssueCardEvents();
   bindOperatorResolvedCalendar();
   loadOperatorIssues();
@@ -774,8 +801,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 window.createOperatorIssue = createOperatorIssue;
 window.loadOperatorIssues = loadOperatorIssues;
+window.resetOperatorFormAndRefresh = resetOperatorFormAndRefresh;
 window.lookupOperatorSuggestion = lookupOperatorSuggestion;
-window.sendOperatorSuggestionFeedback = sendOperatorSuggestionFeedback;
 window.openOperatorIssueModal = openOperatorIssueModal;
 window.closeOperatorIssueModal = closeOperatorIssueModal;
 window.saveOperatorIssueEdit = saveOperatorIssueEdit;

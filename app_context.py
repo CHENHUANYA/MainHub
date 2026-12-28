@@ -71,13 +71,7 @@ OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m").strip() or "30m"
 REFERENCE_DIR = os.path.join(DB_PATH, "reference")
 FEEDBACK_LOG = os.path.join(DB_PATH, "feedback.jsonl")
 
-NOT_READY_TEMPLATE = """⚠️ The index for manual **{name}** has not been built yet.
-
-Please run:
-```
-docker compose exec alarm_rag python ingest.py --pdf data/YOUR_MANUAL.pdf --name {name}
-```
-Then restart: `docker compose restart alarm_rag`"""
+NOT_READY_TEMPLATE = "⚠️ {name} 手冊目前沒有可查詢的資料，無法確認官方處理步驟。請聯絡管理員匯入並建立手冊索引後再查詢。"
 
 
 class Message(BaseModel):
@@ -341,7 +335,9 @@ def build_augmented_messages(messages: List[Message], engine: AlarmRAGEngine) ->
     if not user_query:
         return [{"role": m.role, "content": m.content} for m in messages], []
 
-    docs = _retrieve_for_question(user_query, engine)
+    from services.knowledge_visibility import public_retrieval_doc
+
+    docs = [public_retrieval_doc(doc) for doc in _retrieve_for_question(user_query, engine)]
     context = _retrieval_context(docs)
     prompts = prompts_for_collection(getattr(engine, "collection_name", None))
 

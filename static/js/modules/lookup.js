@@ -2,6 +2,11 @@ function getApp() {
   return window.AlarmApp || null;
 }
 
+function showLookupFeedback(visible) {
+  getApp()?.$('resultCard')?.querySelector?.('.feedback-row')
+    ?.classList.toggle('u-hidden', !visible);
+}
+
 function classifyAlarmCode(codeStr) {
   var num = parseInt(codeStr, 10);
   if (isNaN(num)) return { type: 'unknown', label: '其他', severity: 'info' };
@@ -102,14 +107,21 @@ async function doSearch(code, manual) {
     return;
   }
 
-  const query = code || app.$('searchInput').value.trim();
+  const query = String(code || app.$('searchInput').value).trim();
   if (!query) {
+    app.resetLookupPanels();
+    app.$('timerRow').classList.remove('show');
+    app.$('errorTitle').textContent = '請輸入查詢內容';
+    app.$('errorMsg').textContent = '請輸入警報代碼或問題描述。';
+    app.$('errorBox').classList.add('show');
+    app.$('searchInput').focus();
     return;
   }
 
   const useManual = manual || app.getState('lookupManual');
   app.setState('lastQuery', query);
   app.setState('lastAnswerId', '');
+  showLookupFeedback(false);
   app.resetLookupPanels();
   app.$('timerRow').classList.remove('show');
   app.$('fbThanks').classList.remove('show');
@@ -134,6 +146,21 @@ async function doSearch(code, manual) {
         saveHistoryFromLookup(lookupData, useManual);
         return;
       }
+    }
+
+    if (!isAlarmCode) {
+      const retrieveRes = await fetch(`${app.RAG_BASE}/v1/${useManual}/retrieve?query=${encodeURIComponent(query)}&top_k=5`, {
+        headers: window.AlarmCoreApi?.authHeaders?.({}) || {},
+      });
+      const retrieved = await app.parseJsonResponse(retrieveRes);
+      if (retrieved.status === 'error' || (retrieved.ready === false && retrieved.empty !== true)) {
+        throw new Error(retrieved.message || retrieved.error || '檢索服務尚未就緒');
+      }
+      app.showTimer(Date.now() - startedAt, 0);
+      app.resetLookupPanels();
+      renderDocumentResults(query, retrieved.results || [], retrieved.empty === true);
+      app.saveAlarmHistoryEntry({ code: query, title: '維修資料查詢', manual: useManual, time: Date.now() });
+      return;
     }
 
     const response = await fetch(`${app.RAG_BASE}/v1/${useManual}/chat/completions`, {
@@ -164,11 +191,28 @@ async function doSearch(code, manual) {
     saveHistory(query, content, useManual);
   } catch (error) {
     app.resetLookupPanels();
-    app.$('errorMsg').textContent = `無法連線至 RAG 伺服器，請確認 alarm_rag 服務正在運行。\n\n${error.message}`;
+    app.$('errorTitle').textContent = '查詢發生錯誤';
+    app.$('errorMsg').textContent = `查詢失敗：${error.message}`;
     app.$('errorBox').classList.add('show');
   } finally {
     app.$('searchBtn').disabled = false;
   }
+}
+
+function renderDocumentResults(query, results, emptyCollection = false) {
+  const app = getApp();
+  if (!app) return;
+  showLookupFeedback(false);
+  document.getElementById('resultActions')?.remove();
+  app.$('resCode').textContent = query;
+  app.$('resTitle').textContent = results.length ? `相關資料 ${results.length} 筆` : (emptyCollection ? '此手冊尚無可查詢資料' : '沒有找到相關資料');
+  app.$('resPage').textContent = '—';
+  app.$('resCode')?.parentElement?.querySelectorAll('.alarm-type-badge,.alarm-category-badge')
+    .forEach((badge) => badge.remove());
+  app.$('resBody').innerHTML = results.length
+    ? results.map((result) => `<div class="field-content"><strong>${app.esc(result.title || result.code || '相關資料')}</strong><br>${app.esc(result.text || '')}</div>`).join('')
+    : `<div class="not-found-box"><div class="nf-icon">🔍</div><div class="nf-title">${emptyCollection ? '此手冊尚無可查詢資料' : '沒有找到相關資料'}</div><div class="nf-sub">${emptyCollection ? '請先匯入手冊或經審核的維修知識。' : '請確認機台編號或改用較明確的問題描述。'}</div></div>`;
+  app.$('resultCard').classList.add('show');
 }
 
 function renderLookupResult(data, query) {
@@ -176,6 +220,7 @@ function renderLookupResult(data, query) {
   if (!app) {
     return;
   }
+  showLookupFeedback(false);
 
   const code = data.code || query;
   app.$('resCode').textContent = code;
@@ -287,7 +332,7 @@ function renderResult(content, query) {
   const tagCode = content.match(/<!--\s*CODE:(\d+)\s*-->/)?.[1] || null;
   const cleanContent = content.replace(/<!--\s*(?:PAGE|TITLE|CODE):[^>]+-->/g, '').replace(/^\n/, '');
   const codeMatch = cleanContent.match(/\*\*Alarm\s+(\d+)[^*]*\*\*[：:]?\s*(.*)/i) || cleanContent.match(/Alarm\s+(\d+)[：:]?\s*(.*)/i);
-  const llmCode = codeMatch ? codeMatch[1] : query.match(/\d{2,6}/)?.[0] || '?';
+  const llmCode = codeMatch ? codeMatch[1] : /^\d{2,6}$/.test(query.trim()) ? query.trim() : query;
   const llmTitle = codeMatch ? codeMatch[2].replace(/\*\*/g, '').trim() : '';
   const llmPage = cleanContent.match(/\*{0,2}Manual Page\*{0,2}[：:?\s]*\*{0,2}(\d+)\*{0,2}/i)?.[1] || null;
 
@@ -311,14 +356,14 @@ function renderResult(content, query) {
 
   let html = '';
   if (cleanContent.includes('was not found') || cleanContent.includes('not found in') || cleanContent.includes('無法在手冊中找到')) {
-    const missingCode = query.match(/\d{2,6}/)?.[0] || query;
+    const missingCode = /^\d{2,6}$/.test(query.trim()) ? query.trim() : '';
     app.$('resCode').textContent = missingCode;
     app.$('resTitle').textContent = '未找到此警報代碼';
     app.$('resPage').textContent = '—';
     html = `<div class="not-found-box">
       <div class="nf-icon">🔍</div>
-      <div class="nf-title">Alarm ${app.esc(missingCode)} 未在手冊中找到</div>
-      <div class="nf-sub">請確認警報代碼是否正確，或嘗試切換其他手冊</div>
+      <div class="nf-title">${missingCode ? `Alarm ${app.esc(missingCode)} 未在手冊中找到` : '沒有找到相關資料'}</div>
+      <div class="nf-sub">${missingCode ? '請確認警報代碼是否正確，或嘗試切換其他手冊' : '請改用較明確的問題描述。'}</div>
     </div>`;
   } else {
     html = app.buildLookupFieldBlocks(getBlockWithAliases) || `<div class="field-content">${app.esc(cleanContent)}</div>`;
@@ -326,6 +371,7 @@ function renderResult(content, query) {
 
   app.$('resBody').innerHTML = html;
   app.$('resultCard').classList.add('show');
+  showLookupFeedback(Boolean(app.getState('lastAnswerId')));
 
   // Add action buttons
   const existingActions = document.getElementById('resultActions');
@@ -358,7 +404,7 @@ function saveHistory(query, content, manual) {
     return;
   }
 
-  const code = content.match(/Alarm\s+(\d+)/i)?.[1] || query.match(/\d{2,6}/)?.[0] || query;
+  const code = content.match(/Alarm\s+(\d+)/i)?.[1] || query;
   const title = content.match(/\*\*Alarm[^*]*\*\*[：:]?\s*([^\n*]+)/i)?.[1]?.trim() || query;
   app.saveAlarmHistoryEntry({ code, title, manual, time: Date.now() });
 }
@@ -410,7 +456,7 @@ function loadHist(code, manual) {
 
 function sendFeedback(type) {
   const app = getApp();
-  if (!app) {
+  if (!app || !app.getState('lastAnswerId')) {
     return;
   }
 

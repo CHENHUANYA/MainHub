@@ -4,6 +4,7 @@
   const actionLabels = { updated: '更新紀錄', status_changed: '變更狀態',
     work_order_synced: '同步工單狀態', issue_synced: '同步問題狀態',
     operator_note_added: '新增補充說明', work_order_created: '建立工單',
+    work_order_linked: '連結工單',
     knowledge_approve: '核准知識', knowledge_needs_revision: '退回知識補充',
     knowledge_reject: '不採用知識', import_status_override: '匯入狀態更新' };
   const fieldLabels = { status: '狀態', description: '問題描述', original_description: '原始描述',
@@ -34,7 +35,8 @@
   }
   function displayNote(value) {
     return String(value || '').replaceAll('[Operator follow-up]', '[操作員補充]')
-      .replaceAll('[Supervisor rework]', '[主管退回重工]');
+      .replaceAll('[Supervisor rework]', '[主管退回重工]')
+      .replaceAll('Operator confirmed resolved.', '操作員已確認問題解決。');
   }
   function changeValue(field, value) {
     if (value === null || value === undefined || value === '') return '-';

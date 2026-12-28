@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from services.work_order_lifecycle import refresh_knowledge_review_state
+
 
 def apply_issue_update(
     order: dict,
@@ -37,7 +39,9 @@ def apply_issue_update(
         next_status = "cancelled"
     elif allow_reopen and issue_status in {"open", "assigned", "in_progress"} and previous_status in {"completed", "verified"}:
         next_status = "assigned" if order.get("assigned_to") else "pending"
-        for field in ("verified_by", "completed_at"):
+        # The prior repair remains in history, but must not count as evidence for
+        # completing this new repair cycle or become a new knowledge candidate.
+        for field in ("verified_by", "completed_by", "completed_at", "root_cause", "repair_action", "resolution", "failure_category"):
             if order.get(field):
                 order[field] = ""
                 changed_fields.append(field)
@@ -61,6 +65,15 @@ def apply_issue_update(
         )
         order["notes"] = order["notes"][-10_000:]
         changed_fields.append("notes")
+
+    # Reopening a completed issue also withdraws its unfinished knowledge review.
+    # Keep an already ingested record as history; the lifecycle helper handles it.
+    if next_status != previous_status and next_status not in {"completed", "verified"}:
+        review_fields = ("kb_candidate", "kb_review_status", "kb_reviewed_by", "kb_reviewed_at")
+        refresh_knowledge_review_state(order, changed_fields)
+        changed_fields.extend(
+            field for field in review_fields if order.get(field) != before_order.get(field)
+        )
 
     if not changed_fields:
         return order

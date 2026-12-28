@@ -580,10 +580,20 @@ class SystemSettingsResponse(BaseModel):
 
 class SystemSettingsEnvelope(StatusOkResponse):
     settings: SystemSettingsResponse
+    changed: bool | None = None
+
+
+class SystemSettingsHistoryResponse(StatusOkResponse):
+    entries: list[HistoryEventResponse]
+
+
+class OperatorPolicyResponse(StatusOkResponse):
+    allow_operator_reopen: bool
 
 
 class CompanyCollectionResponse(NamedEntry):
     ready: bool
+    supports_alarm_lookup: bool = True
 
 
 class CompanyDisplayResponse(StatusOkResponse):
@@ -709,6 +719,7 @@ class RetrieveResponse(BaseModel):
     results: list[RetrievalResultResponse]
     result_count: int = 0
     error: str = ""
+    empty: bool = False
 
 
 class RagAnswerResponse(BaseModel):
